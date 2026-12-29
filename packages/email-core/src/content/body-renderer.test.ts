@@ -189,10 +189,12 @@ describe('content-engine/Outbound Markdown Rendering', () => {
       expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(noFont) }), listStyle)
         .toEqual({ body: md, bodyHtml: noFont, fontOmitted: true });
 
-      // A body that does not fit even without a font is not the font's doing:
-      // it keeps the wrapper font and the caller's own size handling applies.
+      // A body that does not fit even without a font comes back without one,
+      // so the caller cuts exactly the bytes it would cut with the font off.
       expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(noFont) - 1 }), listStyle)
-        .toEqual({ body: md, bodyHtml: wrapperOnly, tableCellFontOmitted: true });
+        .toEqual({ body: md, bodyHtml: noFont, fontOmitted: true });
+      expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: 1 }), listStyle)
+        .toEqual({ body: md, bodyHtml: noFont, fontOmitted: true });
     }
 
     // No table, nothing to omit; with force-black off the fallback is the bare rendering.
@@ -269,8 +271,10 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     // Otherwise the first fallback that fits, by index.
     expect(fitBodyHtml(full, fallbacks, assemble, 4 + quoted)).toEqual({ html: 'LESS<hr>QUOTED', fallbackUsed: 0 });
     expect(fitBodyHtml(full, fallbacks, assemble, 3 + quoted)).toEqual({ html: 'NO<hr>QUOTED', fallbackUsed: 1 });
-    // When nothing fits, the preferred rendering, for the caller's own handling.
-    expect(fitBodyHtml(full, fallbacks, assemble, 1 + quoted)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
+    // When nothing fits, the last fallback: the caller's own oversize handling
+    // then works on what it would have had with no optional styling at all.
+    expect(fitBodyHtml(full, fallbacks, assemble, 1 + quoted)).toEqual({ html: 'NO<hr>QUOTED', fallbackUsed: 1 });
+    expect(fitBodyHtml(full, [{ bodyHtml: 'LESS' }], assemble, 1)).toEqual({ html: 'LESS<hr>QUOTED', fallbackUsed: 0 });
     // No fallbacks: unchanged behaviour. Sizes are bytes, not characters.
     expect(fitBodyHtml(full, undefined, assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
     expect(fitBodyHtml(full, [], assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });

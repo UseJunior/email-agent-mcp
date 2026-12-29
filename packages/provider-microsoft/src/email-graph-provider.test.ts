@@ -1110,14 +1110,50 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
       expect(preferred.result.bodyHtmlFallbackUsed, method).toBeUndefined();
       expect(preferred.stored.replace(small, ''), method).toBe(QUOTED_REPLY_BODY);
 
-      // When even the unstyled rendering is too big, styling is not the
-      // problem: the preferred rendering goes through the usual handling.
+      // When even the unstyled rendering is too big, the body is cut as it
+      // always was — and it is the unstyled rendering that is cut, so the
+      // styling has no say in where the cut falls: the stored body is exactly
+      // what is stored when the unstyled rendering is all the provider is given.
       const tooBig = [rendering(4000, fill + 1), rendering(60, fill + 1), rendering(0, fill + 1)] as const;
       const over = await run(method, tooBig[0], [tooBig[1], tooBig[2]]);
-      expect(over.result.bodyHtmlFallbackUsed, method).toBeUndefined();
+      const plainOver = await run(method, tooBig[2]);
+      expect(over.result.bodyHtmlFallbackUsed, method).toBe(1);
+      expect(plainOver.result.bodyHtmlFallbackUsed, method).toBeUndefined();
       expect(over.stored, method).toContain(CUT);
-      expect(over.stored, method).toContain('data-style="ssss');
+      expect(over.stored, method).toBe(plainOver.stored);
     }
+  });
+
+  // Issue #292: a reply already over the size limit is cut by the existing
+  // truncation, which keeps what precedes the last complete tag before the
+  // cutoff. Styling bytes ahead of the authored text would move that cutoff
+  // back into it; with the unstyled rendering used instead, they cannot.
+  it('cuts an oversized reply exactly as it would be cut with no optional styling', async () => {
+    const LIMIT = 3.5 * 1024 * 1024;
+    const wrapper = '<div style="font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;">';
+    const authored = `<div>${'x'.repeat(LIMIT - 120 - Buffer.byteLength(QUOTED_REPLY_BODY, 'utf-8') + 400)}<b>KEEP</b></div>`;
+    const stored = async (bodyHtml: string, options: Record<string, unknown> = {}): Promise<{ html: string; used?: number }> => {
+      const client = createMockClient({ post: vi.fn().mockResolvedValueOnce(quotedReplyResponse()) });
+      const result = await new GraphEmailProvider(client).createReplyDraft('msg-1', 'plain', { bodyHtml, ...options });
+      const patch = (client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } };
+      return { html: patch.body.content, used: result.bodyHtmlFallbackUsed };
+    };
+
+    const plain = await stored(authored);
+    expect(plain.html).toContain('truncated because it exceeded email size limits');
+    expect(plain.html).toContain('<b>KEEP</b></div>');
+
+    // The styled rendering alone would lose the authored text to the cut.
+    const styledAlone = await stored(`${wrapper}${authored}</div>`, { bodyHtmlWrapperOpen: wrapper });
+    expect(styledAlone.html).not.toContain('KEEP');
+
+    // With the unstyled rendering to fall back on, the result is the plain one.
+    const styled = await stored(`${wrapper}${authored}</div>`, {
+      bodyHtmlWrapperOpen: wrapper,
+      bodyHtmlFallbacks: [{ bodyHtml: authored }],
+    });
+    expect(styled.used).toBe(0);
+    expect(styled.html).toBe(plain.html);
   });
 
   // Issue #292: raw HTML passes through markdown, so the body renderer can wrap

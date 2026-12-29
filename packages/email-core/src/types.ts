@@ -225,8 +225,9 @@ export interface ReplyOptions {
    * own (a quoted thread, a forwarded message) before applying a size limit
    * uses `bodyHtml` when the assembled HTML fits; otherwise the first of these
    * whose assembled HTML fits, reporting its index as `bodyHtmlFallbackUsed`.
-   * When none fits it uses `bodyHtml` and its usual oversize handling. A
-   * provider that adds nothing may ignore this. See `fitBodyHtml`.
+   * When none fits it uses the last one, also reported, with its usual
+   * oversize handling, so that what gets cut does not depend on the styling.
+   * A provider that adds nothing may ignore this. See `fitBodyHtml`.
    */
   bodyHtmlFallbacks?: BodyHtmlRendering[];
   /**

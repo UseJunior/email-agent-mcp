@@ -341,7 +341,8 @@ limit, the font stays on the wrapper only and the response carries a
 `FONT_TABLE_CELLS_UNSTYLED` warning. A message that fits the limit only with no
 font at all gets none, with a `FONT_NOT_APPLIED` warning. On a reply or
 forward the same choice is made after the quoted thread is added. A message
-too big even without a font is cut as before.
+too big even without a font is cut exactly as it is with the font off, and gets
+no font (`FONT_NOT_APPLIED`).
 It covers only the content written in the call: a quoted thread or forwarded
 message keeps its own formatting. `html` and `text` bodies never get a font —
 HTML keeps the fonts its author set — though an unusable value is still

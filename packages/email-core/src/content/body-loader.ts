@@ -88,9 +88,11 @@ export async function resolveBodyFile(
  *
  * `assemble` builds the final HTML around one authored rendering. The result is
  * `bodyHtml` assembled when that fits `maxBytes`; otherwise the first fallback
- * whose assembled HTML fits, with its index; otherwise `bodyHtml` assembled,
- * for the caller's usual oversize handling. Optional styling is thus given up
- * before any content is, and never when giving it up would not help.
+ * whose assembled HTML fits, with its index. When none fits, it is the last
+ * fallback, the one with the least optional styling, with its index: the
+ * caller's oversize handling then cuts exactly what it would cut had there
+ * been no optional styling, so the styling cannot decide where the cut falls.
+ * Optional styling is thus given up before any content is.
  */
 export function fitBodyHtml(
   bodyHtml: BodyHtmlRendering,
@@ -102,11 +104,12 @@ export function fitBodyHtml(
   if (!fallbacks || fallbacks.length === 0 || Buffer.byteLength(preferred, 'utf-8') <= maxBytes) {
     return { html: preferred };
   }
-  for (let index = 0; index < fallbacks.length; index++) {
+  const last = fallbacks.length - 1;
+  for (let index = 0; index < last; index++) {
     const candidate = assemble(fallbacks[index]!);
     if (Buffer.byteLength(candidate, 'utf-8') <= maxBytes) return { html: candidate, fallbackUsed: index };
   }
-  return { html: preferred };
+  return { html: assemble(fallbacks[last]!), fallbackUsed: last };
 }
 
 export function truncateBody(body: string, maxBytes: number = BODY_SIZE_LIMIT): string {

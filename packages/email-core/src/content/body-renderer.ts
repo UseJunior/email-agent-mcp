@@ -52,10 +52,11 @@ export interface RenderOptions {
    */
   font?: EmailFont;
   /**
-   * The size limit the caller will hold the HTML to, in UTF-8 bytes. A font is
-   * never the reason a body exceeds it: if the font's table-cell styles, or
-   * the font altogether, would push a body that otherwise fits past the limit,
-   * they are left out (see `RenderedBody`). Default: no limit.
+   * The size limit the caller will hold the HTML to, in UTF-8 bytes. Font
+   * styling is added only as far as the result fits: the table-cell styles are
+   * left out, then the font altogether (see `RenderedBody`). A body over the
+   * limit even without a font is returned without one, so the caller cuts
+   * exactly what it would have cut before fonts existed. Default: no limit.
    */
   maxBytes?: number;
   /**
@@ -96,9 +97,10 @@ export interface RenderedBody {
    */
   tableCellFontOmitted?: true;
   /**
-   * True when no font was added at all, because even the wrapper's font
-   * declarations would have pushed a body that otherwise fits past `maxBytes`.
-   * The HTML is then exactly what it would be without a font. Absent otherwise.
+   * True when no font was added at all, because the body with the wrapper's
+   * font declarations would not fit `maxBytes` (whether or not it fits without
+   * them). The HTML is then exactly what it would be without a font. Absent
+   * otherwise.
    */
   fontOmitted?: true;
   /**
@@ -181,8 +183,8 @@ const wrap = (inner: string, css: string): string => (css === '' ? inner : `${wr
  * its own, and on each table cell markdown produces. The cells are left
  * unstyled (`tableCellFontOmitted`) when styling them would add more than
  * `TABLE_CELL_FONT_BUDGET` bytes or push the body past `maxBytes`, and the font
- * is left out entirely (`fontOmitted`) when the wrapper's declarations alone
- * would push an otherwise fitting body past `maxBytes`. Without `font` the
+ * is left out entirely (`fontOmitted`) when the body with the wrapper's
+ * declarations would not fit `maxBytes`. Without `font` the
  * output is exactly what it was before the option existed.
  */
 export function renderEmailBody(raw: string, opts: RenderOptions = {}): RenderedBody {
@@ -241,14 +243,17 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
   const plainBytes = utf8Bytes(plain);
   const cellBytes = cells * utf8Bytes(attribute);
   const withFontWrapper = plainBytes + utf8Bytes(wrap('', fontWrapperCss));
-  const withoutFont = plainBytes + utf8Bytes(wrap('', blackCss));
 
   // Only the wrapper that carries a font is named. The rendering without a
   // font is exactly what was produced before fonts existed, and is handed on
   // exactly as it was then, so a provider treats it exactly as it did.
   const fontWrapper = { wrapperOpen: wrapperOpen(fontWrapperCss) };
   const noFont: FontFallback = { bodyHtml: wrap(plain, blackCss), omits: 'font' };
-  if (withFontWrapper > limit && withoutFont <= limit) {
+  // The font goes on only when the result fits. That covers a body the font
+  // would push over the limit, and one that is over it regardless: the caller
+  // will cut that one, and must cut exactly the bytes it would cut without a
+  // font, or the font decides where the cut falls and what is lost.
+  if (withFontWrapper > limit) {
     return { body: raw, bodyHtml: noFont.bodyHtml, fontOmitted: true };
   }
 

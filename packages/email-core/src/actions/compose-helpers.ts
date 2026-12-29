@@ -267,13 +267,14 @@ export function providerMergeOptions(
 
 /**
  * Warn when a markdown body went out with less font styling than was asked
- * for, because the full styling would have cost too many bytes. The body is
- * always stored or sent as written; only the styling is reduced.
+ * for, because the full styling would have cost too many bytes. The styling
+ * is all that is reduced: the content is treated as it would be with no font.
  *
  * - `FONT_TABLE_CELLS_UNSTYLED`: the font is on the wrapper but not repeated
  *   on the table cells.
- * - `FONT_NOT_APPLIED`: the message is so close to the email size limit that
- *   no font was added at all.
+ * - `FONT_NOT_APPLIED`: the message with a font would not fit the email size
+ *   limit, so no font was added at all. It is then handled exactly as with the
+ *   font off, including being cut if it is over the limit regardless.
  *
  * `fallbackUsed` is the provider's `bodyHtmlFallbackUsed`: the index of the
  * fallback it stored once the quoted content was added, if it used one.
@@ -283,8 +284,9 @@ export function fontOmissionWarning(rendered: RenderedBody, fallbackUsed?: numbe
   if (rendered.fontOmitted === true || used === 'font') {
     return {
       code: 'FONT_NOT_APPLIED',
-      message: 'No font was added: this message, with any quoted thread, is so close to the email size limit that '
-        + 'the font would have pushed it over. The content is unchanged. Shorten it to have the font applied.',
+      message: 'No font was added: this message, with any quoted thread, is at or over the email size limit, or so '
+        + 'close that the font would not fit. It was handled exactly as it would be with the font off. Shorten it '
+        + 'to have the font applied.',
     };
   }
   if (rendered.tableCellFontOmitted !== true && used !== 'table-cells') return undefined;

@@ -429,6 +429,36 @@ describe('email-write/Body Font', () => {
     const off = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Full', body: full, font_family: 'none' });
     expect(codes(off)).toEqual([]);
     expect(provider.getDrafts().get(off.draftId!)!.bodyHtml).toBe(bareHtml);
+
+    // A body over the limit even without a font is cut, as it always was. The
+    // font stays out of it, so what is cut is exactly what is cut with the
+    // font off — the font never decides where the cut falls.
+    const tooBig = `<div>${'x'.repeat(BODY_SIZE_LIMIT - 1100)}<b>OK</b>KEEP${'y'.repeat(1500)}</div>`;
+    const cutOff = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Big', body: tooBig, font_family: 'none' });
+    const cutHtml = provider.getDrafts().get(cutOff.draftId!)!.bodyHtml!;
+    expect(cutHtml).toContain('truncated because it exceeded email size limits');
+
+    const cutCreated = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Big', body: tooBig });
+    expect(codes(cutCreated)).toEqual(['FONT_NOT_APPLIED']);
+    expect(provider.getDrafts().get(cutCreated.draftId!)!.bodyHtml).toBe(cutHtml);
+
+    const cutUpdated = await updateDraftAction.run(ctx, { draft_id: off.draftId!, body: tooBig, replace_body: true });
+    expect(codes(cutUpdated)).toEqual(['FONT_NOT_APPLIED']);
+    expect(provider.getDrafts().get(off.draftId!)!.bodyHtml).toBe(cutHtml);
+
+    const sentBefore = provider.getSentMessages().length;
+    const cutSent = await sendEmailAction.run(ctx, { to: 'pat@allowed.com', subject: 'Big', body: tooBig });
+    expect(codes(cutSent)).toEqual(['FONT_NOT_APPLIED']);
+    expect(provider.getSentMessages()[sentBefore]!.bodyHtml).toBe(cutHtml);
+
+    // Replies hand the provider the same font-free HTML, with nothing to fall back to.
+    const replySpy = vi.spyOn(provider, 'replyToMessage');
+    const cutReplied = await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: tooBig });
+    expect(codes(cutReplied)).toEqual(['FONT_NOT_APPLIED']);
+    const replyOptions = replySpy.mock.calls[0]![2]!;
+    expect(replyOptions.bodyHtml).toBe(`<div style="color: #000000;">${plainRender(tooBig)}</div>`);
+    expect(replyOptions).not.toHaveProperty('bodyHtmlFallbacks');
+    expect(replyOptions).not.toHaveProperty('bodyHtmlWrapperOpen');
   });
 
   it('Scenario: Replies and forwards let the provider drop the font before content', async () => {
