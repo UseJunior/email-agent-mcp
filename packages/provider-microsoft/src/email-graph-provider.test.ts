@@ -1199,6 +1199,18 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
     // character per such letter. Changing that is not this feature's business.
     expect(authoredPart(await merge(titled))).toBe(' units');
 
+    // Trailing whitespace the author wrote stays inside a named wrapper unless
+    // a closing tag after it is being removed; with no wrapper named, the
+    // reduction trims it, as it always has.
+    const spaced = '<html><body>KEEP\u00a0\u00a0</body>';
+    for (const wrapper of wrappers) {
+      expect(authoredPart(await merge(`${wrapper}${spaced}</div>`, wrapper)), wrapper).toBe(`${wrapper}KEEP\u00a0\u00a0</div>`);
+    }
+    expect(authoredPart(await merge(spaced))).toBe('KEEP');
+    expect(authoredPart(await merge('<html><body>KEEP  \n</body>  </html>  ', undefined))).toBe('KEEP  \n');
+    expect(authoredPart(await merge(`${wrappers[0]}<html><body>KEEP  \n</body>  </html>  </div>`, wrappers[0])))
+      .toBe(`${wrappers[0]}KEEP  \n</div>`);
+
     // A wrapped fragment is merged as it is.
     const wrappedFragment = '<div style="color: #000000;"><p>Authored</p>\n</div>';
     expect(authoredPart(await merge(wrappedFragment, '<div style="color: #000000;">'))).toBe(wrappedFragment);

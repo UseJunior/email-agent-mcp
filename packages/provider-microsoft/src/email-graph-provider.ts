@@ -2411,16 +2411,23 @@ function stripHtmlBodyWrappers(html: string, wrapperOpen?: string): string {
     && html.endsWith(WRAPPER_CLOSE)
   ) {
     const inner = html.slice(wrapperOpen.length, html.length - WRAPPER_CLOSE.length);
-    return wrapperOpen + stripDocumentWrappers(inner, asciiLowerCase) + WRAPPER_CLOSE;
+    return wrapperOpen + stripDocumentWrappers(inner, true) + WRAPPER_CLOSE;
   }
-  return stripDocumentWrappers(html, unicodeLowerCase);
+  return stripDocumentWrappers(html, false);
 }
 
 /**
  * Uses indexOf-based parsing rather than regex to avoid backtracking on
  * adversarial input (caller-supplied HTML may be untrusted).
+ *
+ * `exact` is for content inside a named font wrapper. It differs from the
+ * long-standing reduction in two ways, both of which only ever keep more of
+ * what the author wrote: offsets are exact (see `stripHtmlBodyWrappers`), and
+ * trailing whitespace is removed only together with a closing tag after it.
+ * Without `exact` the reduction is the long-standing one, unchanged.
  */
-function stripDocumentWrappers(html: string, lowerCase: (text: string) => string): string {
+function stripDocumentWrappers(html: string, exact: boolean): string {
+  const lowerCase = exact ? asciiLowerCase : unicodeLowerCase;
   const lower = lowerCase(html);
 
   // Bail early if there's no <html> tag — input is already a fragment.
@@ -2444,18 +2451,19 @@ function stripDocumentWrappers(html: string, lowerCase: (text: string) => string
   // suffix (in either order). This handles the common shapes
   // `…</body></html>`, `…</body>`, and `…</html>` produced by HTML serializers.
   for (let i = 0; i < 2; i++) {
-    out = out.trimEnd();
-    outLower = lowerCase(out);
+    const trimmed = out.trimEnd();
+    outLower = lowerCase(trimmed);
     if (outLower.endsWith('</html>')) {
-      out = out.slice(0, -'</html>'.length);
-      outLower = lowerCase(out);
+      out = trimmed.slice(0, -'</html>'.length);
       continue;
     }
     if (outLower.endsWith('</body>')) {
-      out = out.slice(0, -'</body>'.length);
-      outLower = lowerCase(out);
+      out = trimmed.slice(0, -'</body>'.length);
       continue;
     }
+    // No closing tag here. The long-standing reduction still drops the
+    // whitespace it looked past; inside a font wrapper it is the author's.
+    if (!exact) out = trimmed;
     break;
   }
 
