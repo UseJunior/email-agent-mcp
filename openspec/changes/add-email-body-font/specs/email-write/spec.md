@@ -1,0 +1,130 @@
+## MODIFIED Requirements
+
+### Requirement: Body Rendering
+
+The `send_email`, `create_draft`, `update_draft`, and `reply_to_email` actions SHALL accept an optional `format` parameter — one of `"markdown" | "html" | "text"`, defaulting to `"markdown"` — and an optional `force_black` boolean defaulting to `true`. When `format` is `"markdown"`, the system SHALL render the body as GitHub Flavored Markdown with single-newline-to-`<br>` conversion. When `format` is `"html"`, the system SHALL treat the body as pre-rendered HTML and pass it through. When `format` is `"text"`, the system SHALL send the body as plain text with no rendering. For `"markdown"` and `"html"`, the rendered output SHALL be wrapped by default in a `<div>` whose `style` begins `color: #000000;`, so Outlook dark mode does not invert body text to unreadable white-on-white; callers SHALL be able to opt out via `force_black: false`. For `"html"` the wrapper SHALL be exactly `<div style="color: #000000;">…</div>`. For `"markdown"` the same wrapper SHALL also carry the body's font when one is in effect (see Body Font), and `force_black: false` SHALL remove the `color` declaration without removing the font.
+
+#### Scenario: Markdown rendering by default
+- **WHEN** `send_email` is called with `body: "### Header\n\n**bold** text"` and no `format` parameter
+- **THEN** the recipient sees `Header` rendered as an `<h3>` and `bold` in bold, not as literal `###` and `**`
+- **AND** the raw markdown is preserved in the provider's plain-text body field
+
+#### Scenario: Single newlines preserved as line breaks
+- **WHEN** `send_email` is called with `body: "line one\nline two\nline three"`
+- **THEN** the recipient sees each line on its own line (rendered as `<br>`-separated content, not a single collapsed paragraph)
+
+#### Scenario: GFM tables render
+- **WHEN** `send_email` is called with a body containing a markdown pipe-table
+- **THEN** the recipient sees a rendered HTML `<table>` with the header and body cells as `<th>` and `<td>` elements
+
+#### Scenario: format text bypasses rendering
+- **WHEN** `send_email` is called with `{body: "### Literal", format: "text"}`
+- **THEN** the recipient sees the characters `### Literal` verbatim as plain text
+
+#### Scenario: format html passthrough
+- **WHEN** `send_email` is called with `{body: "<h1>Pre-rendered</h1>", format: "html"}`
+- **THEN** the system ships the HTML without re-rendering
+
+#### Scenario: Raw HTML embedded in markdown is preserved
+- **WHEN** `send_email` is called with a markdown body containing `<a href="https://example.com">link</a>`
+- **THEN** the rendered output preserves the anchor tag verbatim
+
+#### Scenario: force_black wrapper default
+- **WHEN** any write action renders a body to HTML and `force_black` is unset
+- **THEN** the rendered HTML is wrapped in a single `<div>` whose `style` begins `color: #000000;`
+
+#### Scenario: force_black opt-out
+- **WHEN** any write action is called with `force_black: false`
+- **THEN** the rendered HTML carries no `color: #000000` wrapper style
+
+#### Scenario: Frontmatter format is authoritative
+- **WHEN** `body_file` frontmatter contains `format: text` and the action call contains `format: markdown`
+- **THEN** the system uses `text` (frontmatter overrides action parameters)
+
+#### Scenario: reply_to_email also renders
+- **WHEN** `reply_to_email` is called with a markdown body
+- **THEN** the reply is sent with the markdown rendered to HTML, matching `send_email` behavior
+
+#### Scenario: create_draft and update_draft also render
+- **WHEN** `create_draft` or `update_draft` is called with a markdown body
+- **THEN** the draft stored on the provider contains the rendered HTML and can be sent later without re-rendering
+
+## ADDED Requirements
+
+### Requirement: Body Font
+
+The `send_email`, `create_draft`, `update_draft`, and `reply_to_email` actions SHALL accept optional `font_family` and `font_size` string parameters, and body-file frontmatter SHALL accept `font_family` and `font_size` keys that override the parameters, like `format`. The operator SHALL be able to set defaults with the `AGENT_EMAIL_DEFAULT_FONT_FAMILY` and `AGENT_EMAIL_DEFAULT_FONT_SIZE` environment variables, read once at server start. Each property SHALL resolve independently, in this order: frontmatter, call parameter, operator default, built-in default. The built-in family SHALL be `Aptos, Calibri, Arial, sans-serif`. The built-in size SHALL be `12pt` and SHALL apply only when a font family is in effect. A blank per-message value SHALL count as not given.
+
+The value `none` (any letter case) SHALL turn a property off at any level. When no family and no size are in effect, the rendered output SHALL be byte-identical to the output before these parameters existed.
+
+When a body is rendered from markdown and a font is in effect, the system SHALL set `font-family` and `font-size` (those in effect) on the body's wrapper `<div>` — the same div that carries `color: #000000;` when `force_black` is on, otherwise a div of its own — and SHALL repeat them in a `style` attribute on every `<th>` and `<td>` the markdown renders, because classic Outlook for Windows can drop an inherited font inside a table. Lists and paragraphs, including those produced by `list_style: "outlook"`, SHALL keep the markup they have without a font. The font SHALL NOT be applied when `format` is `"html"` or `"text"`, whatever the parameters or defaults say. A font SHALL cover only the content authored in the call: quoted thread history and forwarded content SHALL be left as the provider assembled them.
+
+Font values SHALL be validated as specified in `content-engine` (Font Value Validation) before any provider call. An unusable `font_family` or `font_size` on a call or in frontmatter SHALL fail the action with error code `INVALID_FONT` and SHALL NOT store or send anything. An unusable operator default SHALL be reported on stderr at server start and ignored, so the built-in default applies. `update_draft` SHALL apply the font only when the call replaces the body; a call that does not replace the body SHALL leave the stored body unchanged.
+
+#### Scenario: Markdown body carries the built-in default font
+- **WHEN** `create_draft` is called with a markdown body, no font parameters, and no operator default
+- **THEN** the stored HTML is wrapped in `<div style="color: #000000; font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;">…</div>`
+
+#### Scenario: Operator default font replaces the built-in default
+- **WHEN** the operator default is family `Georgia, serif` and size `11pt`, and `create_draft` is called with a markdown body and no font parameters
+- **THEN** the wrapper carries `font-family: Georgia, serif; font-size: 11pt;` and not the built-in values
+
+#### Scenario: Per-call font overrides the operator default
+- **WHEN** the operator default is family `Georgia, serif` and `create_draft` is called with `font_family: "Verdana, sans-serif"` and `font_size: "10pt"`
+- **THEN** the wrapper carries `font-family: Verdana, sans-serif; font-size: 10pt;`
+
+#### Scenario: Frontmatter font is authoritative
+- **WHEN** a `body_file` declares `font_family: Georgia, serif` and `font_size: 11` in its frontmatter and the action call passes a different `font_family` and `font_size`
+- **THEN** the wrapper carries `font-family: Georgia, serif; font-size: 11pt;`
+
+#### Scenario: Each font property resolves independently
+- **WHEN** the operator default sets only a size of `11pt` and the call passes only `font_family: "Georgia"`
+- **THEN** the wrapper carries `font-family: Georgia; font-size: 11pt;`
+
+#### Scenario: Turning the font off restores the previous output
+- **WHEN** a markdown body with a table is rendered once with the operator default family `none`, and once with `font_family: "none"` on the call, with no size set anywhere
+- **THEN** each stored HTML is byte-identical to `<div style="color: #000000;">…</div>` around the plain markdown rendering, with no `style` on table cells
+
+#### Scenario: Font without force_black uses a single wrapper
+- **WHEN** `create_draft` is called with a markdown body and `force_black: false`
+- **THEN** the stored HTML is wrapped in exactly one `<div>` whose `style` holds the font and no `color`
+
+#### Scenario: Font is not applied to html or text bodies
+- **WHEN** `create_draft` is called with `format: "html"` or `format: "text"` and `font_family: "Georgia"`
+- **THEN** the HTML body is the caller's HTML inside the plain force-black wrapper, and the text body has no HTML at all
+
+#### Scenario: HTML write-back stays byte-faithful
+- **WHEN** `update_draft` replaces a body with `format: "html"`, `force_black: false`, and an operator default font configured
+- **THEN** the stored HTML is byte-identical to the HTML passed in
+
+#### Scenario: Repeated update_draft does not nest font wrappers
+- **WHEN** `update_draft` replaces the body of the same draft twice with a markdown body
+- **THEN** the stored HTML after the second call has exactly one wrapper `<div>` and is identical to the HTML after the first call
+
+#### Scenario: update_draft without a body edit keeps the stored body
+- **WHEN** `update_draft` is called with a new subject and `font_family: "Georgia"` but no body
+- **THEN** the stored body HTML is unchanged
+
+#### Scenario: Reply font covers only the authored content
+- **WHEN** `reply_to_email` or `create_draft` with `reply_to` or `forward_of` is called with a markdown body
+- **THEN** the HTML handed to the provider is the authored content alone inside the font wrapper
+- **AND** the provider places it ahead of the quoted or forwarded content, which is byte-identical to what the provider assembled
+
+#### Scenario: Font reaches table cells and Outlook-shaped lists
+- **WHEN** a markdown body with a table and numbered items carrying sub-paragraphs is rendered with `list_style: "outlook"` and a font in effect
+- **THEN** every `<th>` and `<td>` carries the font in its own `style` attribute, keeping its `align` attribute
+- **AND** the split lists and `<p style="margin-left:80px">` sub-paragraphs sit inside the font wrapper with the same markup as without a font
+
+#### Scenario: Unusable font values are rejected before sending
+- **WHEN** `send_email` is called with `font_family: "Arial; color: red"`, or `font_size: "200pt"`, or a `body_file` whose frontmatter declares `font_family: Arial"><script>`
+- **THEN** the action fails with `INVALID_FONT` naming the field
+- **AND** nothing is sent
+
+#### Scenario: Every compose action accepts font parameters
+- **WHEN** `create_draft`, `update_draft`, `send_email`, or `reply_to_email` is called with a markdown body, `font_family: "Georgia, serif"` and `font_size: "11pt"`
+- **THEN** the HTML stored or sent through the provider carries `font-family: Georgia, serif; font-size: 11pt;` on its wrapper
+
+#### Scenario: Unusable operator font setting falls back with a warning
+- **WHEN** `AGENT_EMAIL_DEFAULT_FONT_FAMILY` is `Arial; color: red` and `AGENT_EMAIL_DEFAULT_FONT_SIZE` is `11pt` at server start
+- **THEN** a warning naming `AGENT_EMAIL_DEFAULT_FONT_FAMILY` is reported and the family falls back to the built-in default
+- **AND** the valid size `11pt` is still used

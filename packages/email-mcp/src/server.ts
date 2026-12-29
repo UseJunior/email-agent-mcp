@@ -13,6 +13,7 @@ import {
   profileBlockedActionError,
   parseAllowedDirs,
   ALLOWED_DIRS_ENV,
+  parseFontDefaults,
   asAllowlistPolicy,
 } from '@usejunior/email-core';
 import { z } from 'zod';
@@ -842,6 +843,14 @@ export async function buildLazyActions(
     );
   }
 
+  // The operator's default font for rendered markdown bodies. Read once, like
+  // the sandbox roots: an unusable value is reported here and dropped, so the
+  // built-in default applies instead of a typo reaching outgoing HTML.
+  const { defaults: defaultFont, warnings: fontWarnings } = parseFontDefaults(process.env);
+  for (const warning of fontWarnings) {
+    console.error(`[email-agent-mcp] ${warning}`);
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const wrapAction = (action: EmailAction<any, any>): EmailActionDef => ({
     name: action.name,
@@ -866,6 +875,7 @@ export async function buildLazyActions(
           sendAllowlist: getSendAllowlist(),
           safeDir,
           allowedDirs,
+          defaultFont,
           deleteEnabled: deletePolicy?.enabled === true,
           hardDeleteAllowed: deletePolicy?.hardDeleteAllowed === true,
         };

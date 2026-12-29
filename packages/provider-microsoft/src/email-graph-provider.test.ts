@@ -1022,6 +1022,31 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
       value: 'reply',
     });
   });
+
+  // Issue #292: the authored fragment arrives wrapped in a div carrying the
+  // body font. It must land ahead of the quoted thread without restyling it.
+  it('places a font-styled reply ahead of the quoted thread and leaves the thread byte-identical', async () => {
+    const fragment = '<div style="color: #000000; font-family: Georgia, serif; font-size: 11pt;"><p>Authored reply</p>\n</div>';
+
+    for (const method of ['createReplyDraft', 'createForwardDraft'] as const) {
+      const client = createMockClient({ post: vi.fn().mockResolvedValueOnce(quotedReplyResponse()) });
+      const provider = new GraphEmailProvider(client);
+
+      const result = await provider[method]('msg-1', 'Authored reply', {
+        bodyHtml: fragment,
+        to: [{ email: 'lee@example.test' }],
+      });
+      expect(result.success, method).toBe(true);
+
+      const patch = (client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } };
+      const merged = patch.body.content;
+      // The fragment appears once, whole, before Graph's divider and quoted header.
+      expect(merged.split(fragment), method).toHaveLength(2);
+      expect(merged.indexOf(fragment), method).toBeLessThan(merged.indexOf('<hr tabindex="-1"'));
+      // Take the fragment out and what remains is exactly what Graph assembled.
+      expect(merged.replace(fragment, ''), method).toBe(QUOTED_REPLY_BODY);
+    }
+  });
 });
 
 describe('provider-microsoft/Deferred Delivery via Graph Extended Property', () => {

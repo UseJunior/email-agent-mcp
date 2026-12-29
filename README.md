@@ -290,6 +290,62 @@ For `markdown` and `html` the rendered HTML is wrapped in a
 `<div style="color: #000000;">` so Outlook's dark mode does not turn the text
 white-on-white.
 
+**Font (`font_family`, `font_size`).** A markdown body with no font leaves the
+choice to whichever client opens it — Outlook shows such a draft in Times New
+Roman, whatever its compose default says. So a markdown body is given a font:
+`Aptos, Calibri, Arial, sans-serif` at `12pt` unless something below says
+otherwise. For each of the two properties, the first of these that is set wins:
+
+1. `font_family` / `font_size` in body-file frontmatter
+2. `font_family` / `font_size` on the tool call
+3. the operator's default, `AGENT_EMAIL_DEFAULT_FONT_FAMILY` /
+   `AGENT_EMAIL_DEFAULT_FONT_SIZE`
+4. the built-in default (the built-in `12pt` applies only alongside a family)
+
+Set the default once in the MCP server's environment:
+
+```json
+{
+  "mcpServers": {
+    "email-agent-mcp": {
+      "command": "npx",
+      "args": ["-y", "@usejunior/email-agent-mcp"],
+      "env": {
+        "AGENT_EMAIL_DEFAULT_FONT_FAMILY": "Georgia, Times New Roman, serif",
+        "AGENT_EMAIL_DEFAULT_FONT_SIZE": "11pt"
+      }
+    }
+  }
+}
+```
+
+| Value | Accepted |
+|-------|----------|
+| family | A comma-separated list of font names with fallbacks, at most 10. Names may use letters, digits, spaces, hyphens and underscores, and may be quoted (`"Segoe UI", Arial`). |
+| size | A number from 6 to 96 in `pt` or `px` (`11pt`, `14px`); a bare number means points. |
+| `none` | Turns that property off, at any of the four levels. |
+
+To get the output from before this option existed, set
+`AGENT_EMAIL_DEFAULT_FONT_FAMILY=none` (or pass `font_family: "none"` on one
+call). With the family off and no size set anywhere, no font styling is added.
+
+The font is written on the wrapper div — the same one that carries
+`color: #000000;`, so there is still one wrapper — and repeated on every table
+cell, because classic Outlook for Windows (which renders with Word) can drop an
+inherited font inside a table.
+Lists and paragraphs inherit it, including the `list_style: "outlook"` shapes.
+It covers only the content written in the call: a quoted thread or forwarded
+message keeps its own formatting. `html` and `text` bodies never get a font —
+HTML keeps the fonts its author set. On `update_draft` the font applies when
+the call replaces the body; a recipients-only update does not re-render the
+stored body.
+
+Values go into `style` attributes, so they are parsed rather than passed
+through: anything outside the table above is refused. On a call or in
+frontmatter that is an `INVALID_FONT` error and nothing is stored or sent; in
+the operator's environment it is a startup warning on stderr and the built-in
+default is used.
+
 **Numbered items with sub-paragraphs (`list_style: "outlook"`).** Standard
 markdown puts a numbered item's follow-on paragraphs ("a. …", "b. …") inside
 the `<li>`. Outlook's editor does not keep block content there: pressing Tab on
@@ -348,7 +404,8 @@ force_black: false
 ```
 
 Recognized keys are `to`, `cc`, `bcc`, `subject`, `reply_to`, `draft`, `format`,
-`force_black`, and `list_style` (`draft: true` turns a `send_email` call into a draft save).
+`force_black`, `list_style`, `font_family`, and `font_size` (`draft: true` turns a
+`send_email` call into a draft save).
 `bcc` applies to `create_draft` and `update_draft`; `send_email` refuses a body
 file that sets it rather than sending without the Bcc. A
 frontmatter value overrides the same-named tool parameter. Frontmatter is
@@ -393,7 +450,8 @@ the raw HTML is returned untouched.
 `<div style="color: #000000;">`. That is right for HTML you authored yourself,
 but on a body you just read back it nests one more wrapper on every cycle — after
 fifteen revisions you have fifteen nested divs. With `force_black: false` the
-bytes survive the round trip untouched.
+bytes survive the round trip untouched. The default font is never applied to
+`html`, so it adds nothing here.
 
 ### Scheduled send
 

@@ -11,6 +11,8 @@ import type { PathSandboxInput } from '../content/safe-path.js';
 import type { BodyFormat, ListStyle } from '../content/body-renderer.js';
 import { LIST_STYLES } from '../content/body-renderer.js';
 import { findNestedListReorderHazards } from '../content/outlook-list-hazards.js';
+import { resolveFont } from '../content/font.js';
+import type { ResolvedFont } from '../content/font.js';
 import { parseAddressList } from '../utils/address.js';
 import { validateAttachment, sanitizeFilename } from './attachments.js';
 import {
@@ -79,6 +81,10 @@ export interface ComposeFields {
   format?: BodyFormat;
   forceBlack?: boolean;
   listStyle?: ListStyle;
+  /** Per-message font family as written (frontmatter over parameter); see `resolveComposeFont`. */
+  fontFamily?: string;
+  /** Per-message font size as written (frontmatter over parameter); see `resolveComposeFont`. */
+  fontSize?: string;
   error?: ActionError;
 }
 
@@ -103,6 +109,8 @@ export async function resolveComposeFields(
     format?: BodyFormat;
     force_black?: boolean;
     list_style?: ListStyle;
+    font_family?: string;
+    font_size?: string;
   },
   sandbox?: PathSandboxInput,
   opts?: { bodyOptional?: boolean },
@@ -118,6 +126,8 @@ export async function resolveComposeFields(
   let format = input.format;
   let forceBlack = input.force_black;
   let listStyle = input.list_style;
+  let fontFamily = input.font_family;
+  let fontSize = input.font_size;
 
   if (input.body_file) {
     const bodyResult = await resolveBodyFile(input.body_file, sandbox);
@@ -139,6 +149,8 @@ export async function resolveComposeFields(
       if (fm.format !== undefined) format = fm.format;
       if (fm.force_black !== undefined) forceBlack = fm.force_black;
       if (fm.list_style !== undefined) listStyle = fm.list_style;
+      if (fm.font_family !== undefined) fontFamily = fm.font_family;
+      if (fm.font_size !== undefined) fontSize = fm.font_size;
     }
   } else if (input.body) {
     body = input.body;
@@ -149,7 +161,7 @@ export async function resolveComposeFields(
     };
   }
 
-  return { body: body ?? '', to, cc, bcc, subject, replyTo, forwardOf, draft, format, forceBlack, listStyle };
+  return { body: body ?? '', to, cc, bcc, subject, replyTo, forwardOf, draft, format, forceBlack, listStyle, fontFamily, fontSize };
 }
 
 // --- Body rendering options ---
@@ -172,6 +184,43 @@ export const ListStyleSchema = z.enum(LIST_STYLES as [ListStyle, ...ListStyle[]]
     + "Outlook's editor otherwise moves it above the nested list. Other bullet lists, items with no "
     + "sub-paragraphs, and items ending in a nested list are unchanged. Ignored when format is 'html' or 'text'.",
   );
+
+/**
+ * `font_family` on every compose action that renders a markdown body. Shared,
+ * like `ListStyleSchema`, so the four tool schemas cannot drift apart.
+ */
+export const FontFamilySchema = z.string()
+  .describe(
+    'Font for a markdown body, as a comma-separated list of font names with fallbacks, e.g. '
+    + '"Georgia, Times New Roman, serif". Names may use letters, digits, spaces, hyphens and underscores; '
+    + 'anything else is rejected with INVALID_FONT. Omit it to use the operator\'s default '
+    + '(AGENT_EMAIL_DEFAULT_FONT_FAMILY), or the built-in "Aptos, Calibri, Arial, sans-serif" when none is set. '
+    + 'Pass "none" to add no font family. The font is set on the body\'s wrapper div and on each table cell, and '
+    + "covers only the content written in this call, never a quoted thread. Ignored when format is 'html' "
+    + "(the HTML keeps the fonts its author set) or 'text'.",
+  );
+
+/** `font_size` on every compose action that renders a markdown body. */
+export const FontSizeSchema = z.string()
+  .describe(
+    'Font size for a markdown body: a number from 6 to 96 in pt or px, e.g. "11pt" or "14px" (a bare number '
+    + 'means points). Omit it to use the operator\'s default (AGENT_EMAIL_DEFAULT_FONT_SIZE), or the built-in '
+    + '12pt when none is set. Pass "none" to add no font size. With font_family "none" and no size set anywhere, '
+    + "no font styling is added at all. Ignored when format is 'html' or 'text'.",
+  );
+
+/**
+ * The font for one message: the per-message values from `resolveComposeFields`
+ * (or the call's own parameters), over the operator default on the context,
+ * over the built-in default. An unusable per-message value is an INVALID_FONT
+ * error, to be returned before any provider call.
+ */
+export function resolveComposeFont(
+  ctx: ActionContext,
+  request: { fontFamily?: string; fontSize?: string },
+): ResolvedFont {
+  return resolveFont({ family: request.fontFamily, size: request.fontSize }, ctx.defaultFont);
+}
 
 // --- Warnings ---
 

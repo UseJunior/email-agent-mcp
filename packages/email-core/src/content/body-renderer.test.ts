@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { marked } from 'marked';
 import { renderEmailBody } from './body-renderer.js';
 import { parseFrontmatter } from './frontmatter.js';
 
@@ -61,6 +62,79 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     expect(bodyHtml).toContain('<th>a</th>');
     expect(bodyHtml).toContain('<td>1</td>');
   });
+
+  const TABLE_MD = 'Intro\n\n| a | b |\n| :- | -: |\n| 1 | 2 |';
+  const FONT = { family: 'Georgia, serif', size: '11pt' };
+  const FONT_CSS = 'font-family: Georgia, serif; font-size: 11pt;';
+
+  it('Scenario: Font option styles the wrapper and table cells', () => {
+    const { bodyHtml, body } = renderEmailBody(TABLE_MD, { font: FONT });
+    expect(bodyHtml).toMatch(new RegExp(`^<div style="color: #000000; ${FONT_CSS}">`));
+    expect(bodyHtml).toMatch(/<\/div>$/);
+    expect(bodyHtml).toContain(`<th align="left" style="${FONT_CSS}">a</th>`);
+    expect(bodyHtml).toContain(`<th align="right" style="${FONT_CSS}">b</th>`);
+    expect(bodyHtml).toContain(`<td align="left" style="${FONT_CSS}">1</td>`);
+    expect(bodyHtml).toContain(`<td align="right" style="${FONT_CSS}">2</td>`);
+    // No cell is left without the font, and the plain-text fallback is untouched.
+    expect(bodyHtml).not.toMatch(/<t[hd](?=[\s>])(?![^>]*style=)[^>]*>/);
+    expect(body).toBe(TABLE_MD);
+
+    // With force-black off the font still has exactly one wrapper to sit on.
+    const noBlack = renderEmailBody(TABLE_MD, { font: FONT, forceBlack: false }).bodyHtml!;
+    expect(noBlack).toMatch(new RegExp(`^<div style="${FONT_CSS}">`));
+    expect(noBlack.match(/<div/g)).toHaveLength(1);
+
+    // Either property alone.
+    expect(renderEmailBody('Hi', { font: { family: 'Times New Roman' } }).bodyHtml)
+      .toBe('<div style="color: #000000; font-family: \'Times New Roman\';"><p>Hi</p>\n</div>');
+    expect(renderEmailBody('Hi', { font: { size: '14px' }, forceBlack: false }).bodyHtml)
+      .toBe('<div style="font-size: 14px;"><p>Hi</p>\n</div>');
+
+    // Apart from the wrapper and the cell styles, the markup is the default rendering.
+    const plain = renderEmailBody(TABLE_MD).bodyHtml!;
+    const stripped = bodyHtml!.replace(` ${FONT_CSS}"`, '"').replaceAll(` style="${FONT_CSS}"`, '');
+    expect(stripped).toBe(plain);
+  });
+
+  it('Scenario: Renderer output without a font is unchanged', () => {
+    const plain = marked.parse(TABLE_MD, { breaks: true, gfm: true, async: false }) as string;
+    expect(renderEmailBody(TABLE_MD).bodyHtml).toBe(`<div style="color: #000000;">${plain}</div>`);
+    expect(renderEmailBody(TABLE_MD, { font: {} }).bodyHtml).toBe(`<div style="color: #000000;">${plain}</div>`);
+    expect(renderEmailBody(TABLE_MD, { font: undefined, forceBlack: false }).bodyHtml).toBe(plain);
+    expect(renderEmailBody(TABLE_MD, { font: {}, forceBlack: false }).bodyHtml).toBe(plain);
+    expect(renderEmailBody(TABLE_MD, { font: { family: 'none', size: 'none' } }).bodyHtml)
+      .toBe(`<div style="color: #000000;">${plain}</div>`);
+  });
+
+  it('Scenario: Renderer ignores the font for html and text', () => {
+    const html = '<table><tr><td>cell</td></tr></table><p style="font-family: Courier">mine</p>';
+    expect(renderEmailBody(html, { format: 'html', font: FONT }))
+      .toEqual(renderEmailBody(html, { format: 'html' }));
+    expect(renderEmailBody(html, { format: 'html', font: FONT, forceBlack: false }).bodyHtml).toBe(html);
+    expect(renderEmailBody('plain', { format: 'text', font: FONT })).toEqual({ body: 'plain' });
+  });
+
+  it('Scenario: Renderer refuses an unvalidated font', () => {
+    expect(() => renderEmailBody('Hi', { font: { family: 'Arial; color: red' } })).toThrow(TypeError);
+    expect(() => renderEmailBody('Hi', { font: { size: '11pt" onclick="x' } })).toThrow(TypeError);
+  });
+
+  it('keeps Outlook-shaped lists intact inside the font wrapper', () => {
+    const md = '1. First.\n\n   a. Sub-paragraph.\n\n2. Second.\n\n| a |\n| - |\n| 1 |\n';
+    const plain = renderEmailBody(md, { listStyle: 'outlook' }).bodyHtml!;
+    const styled = renderEmailBody(md, { listStyle: 'outlook', font: FONT }).bodyHtml!;
+    expect(plain).toContain('<p style="margin-left:80px">a. Sub-paragraph.</p>');
+    expect(styled).toContain('<ol start="1">');
+    expect(styled).toContain('<p style="margin-left:80px">a. Sub-paragraph.</p>');
+    expect(styled).toContain('<ol start="2">');
+    expect(styled).toContain(`<td style="${FONT_CSS}">1</td>`);
+    expect(styled.replace(` ${FONT_CSS}"`, '"').replaceAll(` style="${FONT_CSS}"`, '')).toBe(plain);
+  });
+
+  it('does not rewrite a raw HTML table written inside markdown', () => {
+    const md = 'Before\n\n<table><tr><td>raw</td></tr></table>\n\nAfter';
+    expect(renderEmailBody(md, { font: FONT }).bodyHtml).toContain('<table><tr><td>raw</td></tr></table>');
+  });
 });
 
 describe('content-engine/Frontmatter Format Override', () => {
@@ -77,6 +151,25 @@ describe('content-engine/Frontmatter Format Override', () => {
       '---\nforce_black: false\n---\nBody',
     );
     expect(frontmatter?.force_black).toBe(false);
+  });
+
+  it('Scenario: Font declared in frontmatter', () => {
+    const { frontmatter, body } = parseFrontmatter(
+      '---\nfont_family: "Segoe UI", Arial, sans-serif\nfont_size: "11pt"\n---\nBody',
+    );
+    expect(frontmatter?.font_family).toBe('"Segoe UI", Arial, sans-serif');
+    expect(frontmatter?.font_size).toBe('11pt');
+    expect(body).toBe('Body');
+
+    // Quotes around every name survive, so the list still parses name by name.
+    expect(parseFrontmatter('---\nfont_family: "Segoe UI", "Arial"\n---\nB').frontmatter?.font_family)
+      .toBe('"Segoe UI", "Arial"');
+    // An unusable value is kept for the action to reject, not dropped here.
+    expect(parseFrontmatter('---\nfont_family: Arial; color: red\n---\nB').frontmatter?.font_family)
+      .toBe('Arial; color: red');
+    // A blank value is not a font.
+    expect(parseFrontmatter('---\nsubject: S\nfont_family:\nfont_size:\n---\nB').frontmatter)
+      .toEqual({ subject: 'S' });
   });
 });
 

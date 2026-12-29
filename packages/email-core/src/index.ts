@@ -147,6 +147,17 @@ export { resolveBodyFile, truncateBody, BODY_SIZE_LIMIT } from './content/body-l
 export { parseAllowedDirs, ALLOWED_DIRS_ENV } from './content/safe-path.js';
 export type { PathSandbox, PathSandboxInput } from './content/safe-path.js';
 export {
+  parseFontDefaults,
+  resolveFont,
+  normalizeFontFamily,
+  normalizeFontSize,
+  DEFAULT_FONT_FAMILY_ENV,
+  DEFAULT_FONT_SIZE_ENV,
+  BUILT_IN_FONT_FAMILY,
+  BUILT_IN_FONT_SIZE,
+} from './content/font.js';
+export type { EmailFont, FontDefaults } from './content/font.js';
+export {
   checkMailboxRequired,
   resolveComposeFields,
   validateRequiredFields,

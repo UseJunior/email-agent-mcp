@@ -452,6 +452,65 @@ describe('mcp-transport/Server Discovery', () => {
 describe('mcp-transport/Lazy Provider State', () => {
   const noAllowlist = () => undefined;
 
+  // Issue #292: the operator's default font is read from the environment once,
+  // when the tool registry is built, and handed to every compose action.
+  it('passes the operator default font from the environment to compose actions', async () => {
+    const names = ['AGENT_EMAIL_DEFAULT_FONT_FAMILY', 'AGENT_EMAIL_DEFAULT_FONT_SIZE'] as const;
+    const previous = names.map(name => process.env[name]);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stored: Array<{ bodyHtml?: string }> = [];
+    const mailboxState = () => {
+      const state = createLazyProviderState();
+      state.status = 'connected';
+      state.initPromise = Promise.resolve();
+      state.mailboxes = [{
+        name: 'synthetic', displayName: 'synthetic@example.com', providerType: 'microsoft',
+        provider: {
+          createDraft: async (msg: { bodyHtml?: string }) => { stored.push(msg); return { success: true, draftId: 'd1' }; },
+          getMessage: async () => { throw new Error('no read-back in this test'); },
+        } as never,
+        auth: null, isDefault: true, status: 'connected',
+      }];
+      return state;
+    };
+    const draft = async (): Promise<string | undefined> => {
+      const actions = await buildLazyActions(mailboxState(), noAllowlist);
+      const result = await actions.find(action => action.name === 'create_draft')!.run({}, {
+        to: 'recipient@example.com', subject: 'Synthetic font test', body: 'Hello',
+      }) as { success: boolean };
+      expect(result.success).toBe(true);
+      return stored.at(-1)!.bodyHtml;
+    };
+
+    try {
+      process.env['AGENT_EMAIL_DEFAULT_FONT_FAMILY'] = 'Georgia, "Times New Roman", serif';
+      process.env['AGENT_EMAIL_DEFAULT_FONT_SIZE'] = '11pt';
+      expect(await draft()).toBe(
+        '<div style="color: #000000; font-family: Georgia, \'Times New Roman\', serif; font-size: 11pt;"><p>Hello</p>\n</div>',
+      );
+
+      // The off switch gives the output from before the setting existed.
+      process.env['AGENT_EMAIL_DEFAULT_FONT_FAMILY'] = 'none';
+      delete process.env['AGENT_EMAIL_DEFAULT_FONT_SIZE'];
+      expect(await draft()).toBe('<div style="color: #000000;"><p>Hello</p>\n</div>');
+
+      // An unusable value is reported on stderr and the built-in default applies.
+      errors.mockClear();
+      process.env['AGENT_EMAIL_DEFAULT_FONT_FAMILY'] = 'Arial; color: red';
+      expect(await draft()).toBe(
+        '<div style="color: #000000; font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;"><p>Hello</p>\n</div>',
+      );
+      expect(errors.mock.calls.map(call => String(call[0])))
+        .toContainEqual(expect.stringContaining('ignoring AGENT_EMAIL_DEFAULT_FONT_FAMILY'));
+    } finally {
+      errors.mockRestore();
+      names.forEach((name, i) => {
+        if (previous[i] === undefined) delete process.env[name];
+        else process.env[name] = previous[i];
+      });
+    }
+  });
+
   it('Scenario: MCP actions carry invalid policy into outbound permission evaluation', async () => {
     const send = vi.fn();
     const state = createLazyProviderState();
@@ -2704,6 +2763,24 @@ describe('mcp-transport/list_style on compose tools (issue #228)', () => {
       expect(prop!.enum).toEqual(['default', 'outlook']);
       expect(prop!.description).toContain('margin-left:80px');
       expect(tool!.inputSchema.required ?? []).not.toContain('list_style');
+    }
+  });
+});
+
+describe('mcp-transport/font on compose tools (issue #292)', () => {
+  it('exposes font_family and font_size as described optional strings on every markdown-rendering compose tool', () => {
+    const tools = actionsToMcpTools(EMAIL_ACTIONS as unknown as EmailActionDef[]);
+    for (const name of ['send_email', 'create_draft', 'update_draft', 'reply_to_email']) {
+      const tool = tools.find(t => t.name === name);
+      expect(tool, name).toBeDefined();
+      const props = tool!.inputSchema.properties as Record<string, { type?: string; description?: string }>;
+      expect(props.font_family, name).toMatchObject({ type: 'string' });
+      expect(props.font_family!.description).toContain('AGENT_EMAIL_DEFAULT_FONT_FAMILY');
+      expect(props.font_family!.description).toContain('"none"');
+      expect(props.font_size, name).toMatchObject({ type: 'string' });
+      expect(props.font_size!.description).toContain('AGENT_EMAIL_DEFAULT_FONT_SIZE');
+      expect(tool!.inputSchema.required ?? []).not.toContain('font_family');
+      expect(tool!.inputSchema.required ?? []).not.toContain('font_size');
     }
   });
 });

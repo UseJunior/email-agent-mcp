@@ -19,6 +19,9 @@ import {
   settleClaimFromThrow,
   AllowDuplicateSchema,
   ListStyleSchema,
+  FontFamilySchema,
+  FontSizeSchema,
+  resolveComposeFont,
   ActionWarningSchema,
   outlookNestedListWarning,
 } from './compose-helpers.js';
@@ -38,6 +41,8 @@ const ReplyToEmailInput = z.object({
   force_black: z.boolean().optional()
     .describe('Wrap rendered HTML in a force-black div so Outlook dark mode does not hide the text. Default true.'),
   list_style: ListStyleSchema.optional(),
+  font_family: FontFamilySchema.optional(),
+  font_size: FontSizeSchema.optional(),
   attachments: z.array(AttachmentInputSchema).optional()
     .describe('Files to attach, maximum 25 MB per file. Each entry takes a sandboxed `path` or inline `base64`.'),
   allow_duplicate: AllowDuplicateSchema.optional(),
@@ -162,8 +167,20 @@ export const replyToEmailAction: EmailAction<
     }
     const attachments = attResult.files!.length > 0 ? attResult.files : undefined;
 
+    // The font covers only the reply written here: providers put this HTML
+    // ahead of the quoted thread, which keeps its own markup.
+    const resolvedFont = resolveComposeFont(ctx, { fontFamily: input.font_family, fontSize: input.font_size });
+    if ('error' in resolvedFont) {
+      return { success: false, error: resolvedFont.error };
+    }
+
     // Render body: markdown → HTML by default
-    const rendered = renderEmailBody(input.body, { format: input.format, forceBlack: input.force_black, listStyle: input.list_style });
+    const rendered = renderEmailBody(input.body, {
+      format: input.format,
+      forceBlack: input.force_black,
+      listStyle: input.list_style,
+      font: resolvedFont.font,
+    });
     const bodyPlain = rendered.body;
     const bodyHtml = rendered.bodyHtml;
     // Outlook reorders content after a nested list inside an <li> (issue #227).

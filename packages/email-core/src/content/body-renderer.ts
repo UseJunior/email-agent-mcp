@@ -5,7 +5,10 @@
 // Ref: `~/Projects/foam-notes/scripts/save_draft_to_outlook.py` uses the same
 // approach (python-markdown with `nl2br`+`extra`, force-black wrapper).
 
-import { marked } from 'marked';
+import { marked, Renderer } from 'marked';
+import type { MarkedOptions, Tokens } from 'marked';
+import { fontDeclarations } from './font.js';
+import type { EmailFont } from './font.js';
 import { renderMarkdownOutlookLists } from './outlook-lists.js';
 
 export type BodyFormat = 'markdown' | 'html' | 'text';
@@ -41,6 +44,12 @@ export interface RenderOptions {
    * format is 'html' (passthrough) or 'text' (no rendering).
    */
   listStyle?: ListStyle;
+  /**
+   * Font for a markdown body: set on the wrapper div and repeated on every
+   * table cell the markdown produces. Default none. Ignored when format is
+   * 'html' (the author's markup carries its own fonts) or 'text'.
+   */
+  font?: EmailFont;
 }
 
 export interface RenderedBody {
@@ -55,6 +64,27 @@ export interface RenderedBody {
    * otherwise they fall back to `body` as plain text.
    */
   bodyHtml?: string;
+}
+
+/**
+ * marked's renderer with the font repeated on each table cell. Classic
+ * Outlook for Windows renders with Word, which can reset inherited font
+ * properties inside a table, so a wrapper-only font can leave table text in
+ * Times New Roman; the usual remedy is the font inline on every cell. Lists
+ * and paragraphs inherit the wrapper's font and keep marked's markup.
+ */
+class FontRenderer extends Renderer {
+  constructor(private readonly css: string) {
+    super();
+  }
+
+  // Same markup as marked's own tablecell, plus the style attribute.
+  override tablecell(token: Tokens.TableCell): string {
+    const content = this.parser.parseInline(token.tokens);
+    const tag = token.header ? 'th' : 'td';
+    const align = token.align ? ` align="${token.align}"` : '';
+    return `<${tag}${align} style="${this.css}">${content}</${tag}>\n`;
+  }
 }
 
 /**
@@ -73,6 +103,11 @@ export interface RenderedBody {
  *
  * When HTML is produced, it is wrapped in a force-black div by default so
  * Outlook's dark mode doesn't make the text invisible.
+ *
+ * With `font`, a markdown body also carries that font: on the force-black div
+ * when there is one (so the wrapper count does not grow), otherwise on a div of
+ * its own, and on each rendered table cell. Without `font` the output is
+ * exactly what it was before the option existed.
  */
 export function renderEmailBody(raw: string, opts: RenderOptions = {}): RenderedBody {
   const format: BodyFormat = opts.format ?? 'markdown';
@@ -81,18 +116,29 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
     return { body: raw };
   }
 
+  // The font belongs to markdown bodies only: HTML is passed through as its
+  // author wrote it.
+  const fontCss = format === 'markdown' ? fontDeclarations(opts.font) : '';
+
   let html: string;
   if (format === 'html') {
     html = raw;
-  } else if (opts.listStyle === 'outlook') {
-    html = renderMarkdownOutlookLists(raw, { breaks: true, gfm: true });
   } else {
-    // marked.parse is sync when async:false is passed; cast for TS.
-    html = marked.parse(raw, { breaks: true, gfm: true, async: false }) as string;
+    // A fresh renderer per call: the parser attaches itself to the one it is given.
+    const markedOptions: MarkedOptions = {
+      breaks: true,
+      gfm: true,
+      ...(fontCss !== '' ? { renderer: new FontRenderer(fontCss) } : {}),
+    };
+    html = opts.listStyle === 'outlook'
+      ? renderMarkdownOutlookLists(raw, markedOptions)
+      // marked.parse is sync when async:false is passed; cast for TS.
+      : marked.parse(raw, { ...markedOptions, async: false }) as string;
   }
 
-  if (opts.forceBlack !== false) {
-    html = `<div style="color: #000000;">${html}</div>`;
+  const wrapperCss = [opts.forceBlack !== false ? 'color: #000000;' : '', fontCss].filter(Boolean).join(' ');
+  if (wrapperCss !== '') {
+    html = `<div style="${wrapperCss}">${html}</div>`;
   }
 
   return { body: raw, bodyHtml: html };

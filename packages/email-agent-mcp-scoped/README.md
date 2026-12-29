@@ -19,7 +19,10 @@ The compose tools (`send_email`, `reply_to_email`, `create_draft`,
 GFM), `html` (unsanitised passthrough — your markup and inline CSS are not
 sanitised or rewritten), or `text` — plus `force_black` (default true), which wraps
 rendered HTML in a `<div style="color: #000000;">` so Outlook dark mode does
-not hide the text. `read_email` accepts `format: "html"` to return the
+not hide the text. Markdown bodies are also given a font (default
+`Aptos, Calibri, Arial, sans-serif` at `12pt`): set `font_family` / `font_size`
+per call, or `AGENT_EMAIL_DEFAULT_FONT_FAMILY` / `AGENT_EMAIL_DEFAULT_FONT_SIZE`
+for the server; `none` turns it off. `read_email` accepts `format: "html"` to return the
 message's raw body HTML instead of the markdown default. When writing raw HTML
 back, pass `format: "html"` **and** `force_black: false` — otherwise each
 round trip nests another force-black wrapper.

@@ -14,9 +14,16 @@ export interface FrontmatterFields {
   format?: BodyFormat;
   force_black?: boolean;
   list_style?: ListStyle;
+  /**
+   * Font values as written in the file. They are validated by the compose
+   * action, not here, so an unusable value is rejected by name instead of the
+   * message going out in a font its author did not ask for.
+   */
+  font_family?: string;
+  font_size?: string;
 }
 
-const KNOWN_KEYS = new Set(['to', 'cc', 'bcc', 'subject', 'reply_to', 'forward_of', 'draft', 'format', 'force_black', 'list_style']);
+const KNOWN_KEYS = new Set(['to', 'cc', 'bcc', 'subject', 'reply_to', 'forward_of', 'draft', 'format', 'force_black', 'list_style', 'font_family', 'font_size']);
 
 export function parseFrontmatter(
   content: string,
@@ -53,6 +60,13 @@ export function parseFrontmatter(
 
     if (!KNOWN_KEYS.has(key)) continue;
 
+    // A font family keeps its quotes: the list may quote individual names
+    // (`"Segoe UI", "Arial"`), which stripping the outer pair would unbalance.
+    if (key === 'font_family') {
+      if (value !== '') fields.font_family = value;
+      continue;
+    }
+
     // Strip surrounding quotes
     if ((value.startsWith('"') && value.endsWith('"')) ||
         (value.startsWith("'") && value.endsWith("'"))) {
@@ -76,6 +90,8 @@ export function parseFrontmatter(
       // unknown values silently ignored — action layer falls back to default
     } else if (key === 'force_black') {
       fields.force_black = value.toLowerCase() === 'true';
+    } else if (key === 'font_size') {
+      if (value !== '') fields.font_size = value;
     } else if (key === 'list_style') {
       const lowered = value.toLowerCase();
       if ((LIST_STYLES as readonly string[]).includes(lowered)) {
