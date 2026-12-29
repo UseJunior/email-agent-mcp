@@ -2369,15 +2369,47 @@ interface GraphRecipient {
 }
 
 /**
+ * Lowercase ASCII letters only. Unlike `toLowerCase`, the result always has the
+ * input's length (`İ` lowercases to two code units), so an index found in it
+ * is an index into the input.
+ */
+function asciiLowerCase(text: string): string {
+  return text.replace(/[A-Z]+/g, run => run.toLowerCase());
+}
+
+// The body renderer's own wrapper: one div carrying only a style attribute
+// (force-black color, font). Anchored and free of nested quantifiers.
+const RENDERER_WRAPPER_OPEN = /^<div style="[^"<>]*">/;
+const RENDERER_WRAPPER_CLOSE = '</div>';
+const HTML_DOCUMENT_START = /^\s*(?:<!doctype[^>]*>\s*)?<html[\s>]/i;
+
+/**
  * Strip outer `<html>` / `<body>` wrappers from caller-supplied HTML so it can be
  * inserted as a fragment into Graph's auto-quoted reply document. `format: 'html'`
  * is a passthrough in body-renderer.ts, so callers may send full documents.
  *
+ * The body renderer may have put that document inside a div of its own. The div
+ * is then kept, around the document's body: stripping through the opening
+ * `<body>` would take the div's opening tag with it and leave its closing tag
+ * behind, after the document's own closing tags.
+ */
+function stripHtmlBodyWrappers(html: string): string {
+  const open = RENDERER_WRAPPER_OPEN.exec(html);
+  if (open && html.endsWith(RENDERER_WRAPPER_CLOSE)) {
+    const inner = html.slice(open[0].length, html.length - RENDERER_WRAPPER_CLOSE.length);
+    if (HTML_DOCUMENT_START.test(inner)) {
+      return open[0] + stripDocumentWrappers(inner) + RENDERER_WRAPPER_CLOSE;
+    }
+  }
+  return stripDocumentWrappers(html);
+}
+
+/**
  * Uses indexOf-based parsing rather than regex to avoid backtracking on
  * adversarial input (caller-supplied HTML may be untrusted).
  */
-function stripHtmlBodyWrappers(html: string): string {
-  const lower = html.toLowerCase();
+function stripDocumentWrappers(html: string): string {
+  const lower = asciiLowerCase(html);
 
   // Bail early if there's no <html> tag — input is already a fragment.
   const htmlOpenIdx = lower.indexOf('<html');
@@ -2393,7 +2425,7 @@ function stripHtmlBodyWrappers(html: string): string {
   const openTagEnd = outLower.indexOf('>', openTagIdx);
   if (openTagEnd >= 0) {
     out = out.slice(openTagEnd + 1);
-    outLower = out.toLowerCase();
+    outLower = asciiLowerCase(out);
   }
 
   // Trim trailing whitespace, then strip up to one </html> and one </body>
@@ -2401,15 +2433,15 @@ function stripHtmlBodyWrappers(html: string): string {
   // `…</body></html>`, `…</body>`, and `…</html>` produced by HTML serializers.
   for (let i = 0; i < 2; i++) {
     out = out.trimEnd();
-    outLower = out.toLowerCase();
+    outLower = asciiLowerCase(out);
     if (outLower.endsWith('</html>')) {
       out = out.slice(0, -'</html>'.length);
-      outLower = out.toLowerCase();
+      outLower = asciiLowerCase(out);
       continue;
     }
     if (outLower.endsWith('</body>')) {
       out = out.slice(0, -'</body>'.length);
-      outLower = out.toLowerCase();
+      outLower = asciiLowerCase(out);
       continue;
     }
     break;

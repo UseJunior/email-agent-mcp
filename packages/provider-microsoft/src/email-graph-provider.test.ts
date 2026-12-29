@@ -1117,6 +1117,41 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
       expect(over.stored, method).toContain('data-style="ssss');
     }
   });
+
+  // Issue #292: raw HTML passes through markdown, so the body renderer can wrap
+  // a whole document in its own div. The div stays, around the document's body.
+  it('Scenario: A full document inside the renderer wrapper keeps the wrapper', async () => {
+    const merge = async (bodyHtml: string): Promise<string> => {
+      const client = createMockClient({ post: vi.fn().mockResolvedValueOnce(quotedReplyResponse()) });
+      await new GraphEmailProvider(client).createReplyDraft('msg-1', 'plain', { bodyHtml });
+      return ((client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } }).body.content;
+    };
+    const document = '<!DOCTYPE html>\n<HTML><HEAD><title>t</title></HEAD><BODY class="b">100 units</BODY></HTML>\n';
+    // A font name whose Unicode lowercase form is longer than the name itself.
+    const wrappers = [
+      '<div style="color: #000000;">',
+      '<div style="font-family: İstanbul; font-size: 12pt;">',
+      '<div style="color: #000000; font-family: İstanbul, serif; font-size: 12pt;">',
+    ];
+
+    for (const wrapper of wrappers) {
+      const merged = await merge(`${wrapper}${document}</div>`);
+      const fragment = `${wrapper}100 units</div>`;
+      // One document, with the authored body whole inside the wrapper and ahead of the quoted thread.
+      expect(merged.split(fragment), wrapper).toHaveLength(2);
+      expect(merged.replace(fragment, ''), wrapper).toBe(QUOTED_REPLY_BODY);
+    }
+
+    // The same document with no wrapper is reduced to its body, as before.
+    expect((await merge(document)).replace('100 units', '')).toBe(QUOTED_REPLY_BODY);
+    // Offsets hold when a character ahead of the body lengthens under Unicode lowercasing.
+    const titled = '<html><head><title>İİİ</title></head><body>100 units</body></html>';
+    expect((await merge(titled)).replace('100 units', '')).toBe(QUOTED_REPLY_BODY);
+
+    // A wrapped fragment, or a div that merely precedes a document, is not treated as the wrapper case.
+    const wrappedFragment = '<div style="color: #000000;"><p>Authored</p>\n</div>';
+    expect((await merge(wrappedFragment)).replace(wrappedFragment, '')).toBe(QUOTED_REPLY_BODY);
+  });
 });
 
 describe('provider-microsoft/Deferred Delivery via Graph Extended Property', () => {
