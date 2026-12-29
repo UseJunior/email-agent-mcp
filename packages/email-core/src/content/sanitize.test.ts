@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { htmlToMarkdown, normalizeEncoding, generateAttachmentSummary, unescapeMarkdownPunctuation, transformEmailContent } from './sanitize.js';
+import { htmlToMarkdown, normalizeEncoding, generateAttachmentSummary, unescapeMarkdownPunctuation, transformEmailContent, MAX_HTML_NESTING_DEPTH } from './sanitize.js';
 
 describe('content-engine/HTML to Token-Efficient Markdown', () => {
   it('Scenario: HTML with tracking pixel', () => {
@@ -212,6 +212,101 @@ describe('content-engine/HTML to Token-Efficient Markdown', () => {
 
     expect(result).toContain('>');
     expect(result).toContain('Quoted text here');
+  });
+});
+
+// A body nested deeper than the limit is returned as plain text. These bodies
+// are made up; `repeats` is far past the limit so the test would be slow or
+// throw if nesting were not bounded before the recursive markdown walk.
+describe('content-engine/HTML nesting limit', () => {
+  const repeats = 5000;
+  const deepBodies: Record<string, string> = {
+    'closed divs': `${'<div>'.repeat(repeats)}deep text${'</div>'.repeat(repeats)}`,
+    'closed tables': `${'<table><tr><td>'.repeat(repeats)}deep text${'</td></tr></table>'.repeat(repeats)}`,
+    'closed lists': `${'<ul><li>'.repeat(repeats)}deep text${'</li></ul>'.repeat(repeats)}`,
+    'closed quotes': `${'<blockquote>'.repeat(repeats)}deep text${'</blockquote>'.repeat(repeats)}`,
+    'closed inline tags': `${'<b><i><span>'.repeat(repeats)}deep text${'</span></i></b>'.repeat(repeats)}`,
+    'unclosed divs': `${'<div>'.repeat(repeats)}deep text`,
+    'unclosed mixed tags': `${'<div><span><b>'.repeat(repeats)}deep text`,
+    'unclosed tables': `<p>deep text</p>${'<table><tr><td>'.repeat(repeats)}`,
+  };
+
+  for (const [shape, html] of Object.entries(deepBodies)) {
+    it(`returns the text of a deeply nested body quickly (${shape})`, () => {
+      const started = performance.now();
+      const result = htmlToMarkdown(html);
+      const elapsedMs = performance.now() - started;
+
+      expect(result).toBe('deep text');
+      // Milliseconds in practice; the wide margin keeps a loaded machine green.
+      expect(elapsedMs).toBeLessThan(5000);
+    });
+  }
+
+  // root > wrappers > h2 > text: the text node is the deepest node.
+  const headingAtDepth = (textDepth: number): string => {
+    const wrappers = textDepth - 2;
+    return `${'<div>'.repeat(wrappers)}<h2>Agenda</h2>${'</div>'.repeat(wrappers)}`;
+  };
+
+  it('still converts to markdown at the nesting limit', () => {
+    expect(htmlToMarkdown(headingAtDepth(MAX_HTML_NESTING_DEPTH))).toBe('## Agenda');
+  });
+
+  it('returns plain text one level past the nesting limit', () => {
+    expect(htmlToMarkdown(headingAtDepth(MAX_HTML_NESTING_DEPTH + 1))).toBe('Agenda');
+  });
+
+  it('keeps ordinary deep mail as markdown (long quoted thread, nested layout tables)', () => {
+    const thread = `${'<div class="gmail_quote"><blockquote><div dir="ltr">'.repeat(60)}earliest message${'</div></blockquote></div>'.repeat(60)}`;
+    expect(htmlToMarkdown(thread)).toMatch(/^(?:> ?){60}earliest message$/);
+
+    const layout = `${'<table><tbody><tr><td>'.repeat(25)}<a href="https://example.com/offer">Offer</a>${'</td></tr></tbody></table>'.repeat(25)}`;
+    expect(htmlToMarkdown(layout)).toContain('Offer');
+  });
+
+  it('plain text keeps visible text line by line and leaves out hidden content', () => {
+    const inner = [
+      '<h1>Title</h1>',
+      '<p>First &amp; second   line</p>',
+      '<div style="display:none">hidden preheader</div>',
+      '<p hidden>hidden paragraph</p>',
+      '<script>var notText = 1;</script><style>.x { color: red }</style>',
+      '<ul><li>one</li><li>two</li></ul>',
+      '<p>before<br>after</p>',
+      '<table><tr><td>cell a</td><td>cell b</td></tr></table>',
+      '<p>See <a href="https://example.com/doc">the <b>doc</b></a> today</p>',
+      '<img src="https://example.com/chart.png" alt="chart">',
+    ].join('');
+    const depth = MAX_HTML_NESTING_DEPTH + 50;
+    const result = htmlToMarkdown(`${'<div>'.repeat(depth)}${inner}${'</div>'.repeat(depth)}`);
+
+    expect(result).toBe([
+      'Title',
+      '',
+      'First & second line',
+      '',
+      'one',
+      '',
+      'two',
+      '',
+      'before',
+      'after',
+      '',
+      'cell a',
+      '',
+      'cell b',
+      '',
+      'See the doc today',
+    ].join('\n'));
+  });
+
+  it('appends the attachment summary to a plain-text body too', () => {
+    const html = `${'<div>'.repeat(repeats)}deep text${'</div>'.repeat(repeats)}`;
+    const result = transformEmailContent(undefined, html, [
+      { id: 'a1', filename: 'notes.pdf', mimeType: 'application/pdf', size: 2048, isInline: false },
+    ]);
+    expect(result).toBe('deep text\n\nAttachments: notes.pdf (2KB)');
   });
 });
 

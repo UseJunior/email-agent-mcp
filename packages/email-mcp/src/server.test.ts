@@ -1044,6 +1044,55 @@ describe('mcp-transport/Lazy Provider State', () => {
     ]);
   });
 
+  it('read_email returns a deeply nested body quickly and the server keeps serving', async () => {
+    const repeats = 5000;
+    const message = (id: string, bodyHtml: string) => ({
+      id,
+      subject: 'Synthetic nesting test',
+      from: { email: 'sender@example.com', name: 'Sender' },
+      to: [{ email: 'recipient@example.com', name: 'Recipient' }],
+      receivedAt: '2026-04-09T12:00:00.000Z',
+      bodyHtml,
+    });
+    const bodies: Record<string, string> = {
+      'deep-closed': `${'<div><blockquote>'.repeat(repeats)}Quarterly numbers attached.${'</blockquote></div>'.repeat(repeats)}`,
+      'deep-unclosed': `${'<div><span><b>'.repeat(repeats)}Quarterly numbers attached.`,
+      ordinary: '<p>See <b>attached</b></p>',
+    };
+    const getMessage = vi.fn(async (id: string) => message(id, bodies[id]!));
+
+    const state = createLazyProviderState();
+    state.status = 'connected';
+    state.initPromise = Promise.resolve();
+    state.mailboxes = [
+      {
+        name: 'personal',
+        emailAddress: 'personal@example.com',
+        displayName: 'personal@example.com',
+        providerType: 'gmail',
+        provider: { getMessage } as never,
+        auth: null,
+        isDefault: true,
+        status: 'connected',
+      },
+    ];
+
+    const actions = await buildLazyActions(state, noAllowlist);
+    const readEmail = actions.find(a => a.name === 'read_email')!;
+
+    const started = performance.now();
+    const closed = await readEmail.run({}, { id: 'deep-closed' }) as { body: string };
+    const unclosed = await readEmail.run({}, { id: 'deep-unclosed' }) as { body: string };
+    const elapsedMs = performance.now() - started;
+    // The next call is answered as usual: the deep bodies did not take the server down.
+    const ordinary = await readEmail.run({}, { id: 'ordinary' }) as { body: string };
+
+    expect(closed.body).toBe('Quarterly numbers attached.');
+    expect(unclosed.body).toBe('Quarterly numbers attached.');
+    expect(elapsedMs).toBeLessThan(5000);
+    expect(ordinary.body).toBe('See **attached**');
+  });
+
   it('Scenario: custom read_email surfaces attachment metadata from the provider', async () => {
     const getMessage = vi.fn().mockResolvedValue({
       id: 'msg-attachment',

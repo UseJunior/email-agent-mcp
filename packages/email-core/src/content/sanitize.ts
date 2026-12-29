@@ -1,5 +1,12 @@
 // Content engine — HTML to token-efficient markdown transformation
 import { NodeHtmlMarkdown, PostProcessResult } from 'node-html-markdown';
+// The tree walker behind NodeHtmlMarkdown.translate(). Imported directly so the
+// HTML is parsed here, by this package's own node-html-parser, and not by the
+// older parser release that node-html-markdown declares for itself. This is an
+// internal path of node-html-markdown, which is why its version is pinned.
+import { getMarkdownForHtmlNodes } from 'node-html-markdown/dist/visitor.js';
+import { parse, NodeType } from 'node-html-parser';
+import type { HTMLElement as ParsedElement, Node as ParsedNode } from 'node-html-parser';
 import type { EmailAttachment } from '../types.js';
 
 // --- Helpers for image filtering and markdown escaping ---
@@ -156,13 +163,110 @@ if (linkTranslator) {
   }
 }
 
+// --- Parsing and nesting limit ---
+
+// The options NodeHtmlMarkdown.translate() gives the parser, so the tree handed
+// to the walker is the one translate() would have built.
+const PARSE_OPTIONS = {
+  lowerCaseTagName: true,
+  comment: false,
+  fixNestedATags: true,
+  blockTextElements: { script: false, noscript: false, style: false },
+};
+
+/**
+ * Deepest element nesting converted to markdown. The markdown walker recurses
+ * once per level, so nesting has to be bounded before it runs. Ordinary mail,
+ * long quoted threads and table layouts included, stays far below this; a body
+ * nested deeper is returned as plain text instead.
+ */
+export const MAX_HTML_NESTING_DEPTH = 500;
+
+/** True when any node sits more than `limit` levels below `root`. Iterative. */
+function nestingExceeds(root: ParsedNode, limit: number): boolean {
+  const nodes: ParsedNode[] = [root];
+  const depths: number[] = [0];
+  while (nodes.length > 0) {
+    const node = nodes.pop()!;
+    const depth = depths.pop()!;
+    if (depth > limit) return true;
+    for (const child of node.childNodes) {
+      nodes.push(child);
+      depths.push(depth + 1);
+    }
+  }
+  return false;
+}
+
+/** Elements whose text is never shown. */
+const NO_TEXT_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'title']);
+/** Elements that start and end a line of text. */
+const LINE_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'center', 'dd', 'div', 'dl', 'dt', 'figure', 'footer', 'form',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section',
+  'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
+]);
+
+/**
+ * The visible text of a parsed body, one line per block, with no markdown.
+ * Used for a body nested too deeply to convert. Iterative, so any depth is safe.
+ * Hidden elements are left out, as they are in the markdown conversion.
+ */
+function plainTextOf(root: ParsedNode): string {
+  let out = '';
+  // `null` marks the end of a line-level element.
+  const stack: Array<ParsedNode | null> = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === null || node === undefined) {
+      out += '\n';
+      continue;
+    }
+    if (node.nodeType === NodeType.TEXT_NODE) {
+      out += node.text.replace(/\s+/g, ' ');
+      continue;
+    }
+    if (node.nodeType !== NodeType.ELEMENT_NODE) continue;
+    const tag = (node as ParsedElement).rawTagName?.toLowerCase() ?? '';
+    if (NO_TEXT_TAGS.has(tag) || isHidden(node)) continue;
+    if (tag === 'br') {
+      out += '\n';
+      continue;
+    }
+    const ownLine = LINE_TAGS.has(tag);
+    if (ownLine) {
+      out += '\n';
+      stack.push(null);
+    }
+    for (let k = node.childNodes.length - 1; k >= 0; k--) stack.push(node.childNodes[k]!);
+  }
+  return out
+    .split('\n')
+    .map(line => line.trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /**
  * Convert HTML email body to token-efficient markdown.
  * Strips tracking pixels, data URI images, CSS, scripts, and hidden elements.
  * Preserves tables, lists, links, and non-tracking images.
+ *
+ * A body nested more than MAX_HTML_NESTING_DEPTH levels deep is returned as
+ * plain text: its visible text, one line per block, without markdown structure.
  */
 export function htmlToMarkdown(html: string): string {
-  return nhm.translate(html);
+  const root = parse(html, PARSE_OPTIONS);
+  if (nestingExceeds(root, MAX_HTML_NESTING_DEPTH)) return plainTextOf(root);
+  try {
+    return getMarkdownForHtmlNodes(nhm, root);
+  } catch (err) {
+    // The walker is recursive. If it still runs out of stack (a caller that is
+    // itself deep in the stack), return the text instead of failing the read.
+    if (err instanceof RangeError) return plainTextOf(root);
+    throw err;
+  }
 }
 
 // node-html-markdown escapes literal `[`, `]`, `(`, `)` in prose even when they

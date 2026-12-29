@@ -349,6 +349,38 @@ const FULL_TRANSFORM_ATTACHMENTS = [
   { id: 'att1', filename: 'contract.pdf', mimeType: 'application/pdf', size: 245000, isInline: false },
 ];
 
+describe('email-read/Deeply nested HTML body', () => {
+  it('returns the text of a deeply nested body instead of failing or stalling', async () => {
+    const repeats = 5000;
+    provider.addMessage({
+      id: 'deep-closed',
+      subject: 'Deeply nested',
+      from: { email: 'sender@example.com' },
+      to: [{ email: 'recipient@example.com' }],
+      receivedAt: '2026-01-05T10:00:00Z',
+      bodyHtml: `${'<div><table><tr><td>'.repeat(repeats)}Meeting moved to 3pm.${'</td></tr></table></div>'.repeat(repeats)}`,
+    });
+    provider.addMessage({
+      id: 'deep-unclosed',
+      subject: 'Deeply nested, never closed',
+      from: { email: 'sender@example.com' },
+      to: [{ email: 'recipient@example.com' }],
+      receivedAt: '2026-01-05T10:05:00Z',
+      bodyHtml: `${'<div><span><b>'.repeat(repeats)}Meeting moved to 4pm.`,
+    });
+
+    const started = performance.now();
+    const closed = await readEmailAction.run(ctx, { id: 'deep-closed', strip_signatures: true, strip_quoted_history: true });
+    const unclosed = await readEmailAction.run(ctx, { id: 'deep-unclosed' });
+    const elapsedMs = performance.now() - started;
+
+    expect(closed.body).toBe('Meeting moved to 3pm.');
+    expect(closed.bodyFormat).toBe('markdown');
+    expect(unclosed.body).toBe('Meeting moved to 4pm.');
+    expect(elapsedMs).toBeLessThan(5000);
+  });
+});
+
 describe('email-read/Raw HTML Body Output', () => {
   it('Scenario: Omitting format returns markdown exactly as before', async () => {
     provider.addMessage({ id: 'msg-styled', bodyHtml: STYLED_BODY_HTML });

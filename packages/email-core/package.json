@@ -20,8 +20,8 @@
   },
   "dependencies": {
     "marked": "^18.0.0",
-    "node-html-markdown": "^2.0.0",
-    "node-html-parser": "^6.1.13",
+    "node-html-markdown": "2.0.0",
+    "node-html-parser": "^9.0.25",
     "zod": "^4.0.0"
   },
   "devDependencies": {
