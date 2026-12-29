@@ -137,6 +137,22 @@ rendering is unchanged. If the stored or sent HTML still has content after a
 nested list inside an `<li>`, the response includes an
 `OUTLOOK_NESTED_LIST_REORDER` warning (your HTML is not rewritten).
 
+A markdown body is also given a font, so Outlook does not fall back to Times
+New Roman: `Aptos, Calibri, Arial, sans-serif` at `12pt` by default. Change it
+per call with `font_family` / `font_size` (or the same keys in body-file
+frontmatter, which win), or once for the server with the
+`AGENT_EMAIL_DEFAULT_FONT_FAMILY` / `AGENT_EMAIL_DEFAULT_FONT_SIZE` environment
+variables. A family is a comma-separated list of font names; a size is 6–96 in
+`pt` or `px`. `none` turns a property off — `AGENT_EMAIL_DEFAULT_FONT_FAMILY=none`,
+with no size set, restores the previous output. The font goes on the wrapper div and on each table
+cell, covers only the content written in the call (never a quoted thread), and
+is never applied to `html` or `text` bodies. Unusable values are refused with
+`INVALID_FONT`. The font is given up before any content is: a body with more
+than about 900 table cells, or one the cell styles would push past the size
+limit, keeps the font on the wrapper only (`FONT_TABLE_CELLS_UNSTYLED`
+warning), and a message that fits the limit only without a font gets none
+(`FONT_NOT_APPLIED` warning).
+
 For `update_draft`, changing `body` or `body_file` requires
 `replace_body: true` and is allowed only for non-reply drafts. Reply draft
 bodies retain provider-assembled quoted history and cannot be edited safely;

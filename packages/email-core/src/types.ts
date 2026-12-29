@@ -99,10 +99,22 @@ export interface OutboundAttachment {
   mimeType: string;
 }
 
+/** One rendering of an authored body, with the renderer's own wrapper identified. */
+export interface BodyHtmlRendering {
+  bodyHtml: string;
+  /** See `ReplyOptions.bodyHtmlWrapperOpen`. */
+  wrapperOpen?: string;
+}
+
 export interface SendResult {
   success: boolean;
   messageId?: string;
   error?: EmailError;
+  /**
+   * Set when the provider used one of `ReplyOptions.bodyHtmlFallbacks` in
+   * place of `bodyHtml`: the index of the one it used.
+   */
+  bodyHtmlFallbackUsed?: number;
 }
 
 export interface ScheduledSendResult extends SendResult {
@@ -145,6 +157,11 @@ export interface DraftResult {
   success: boolean;
   draftId?: string;
   error?: EmailError;
+  /**
+   * Set when the provider used one of `ReplyOptions.bodyHtmlFallbacks` in
+   * place of `bodyHtml`: the index of the one it used.
+   */
+  bodyHtmlFallbackUsed?: number;
 }
 
 export interface EmailError {
@@ -193,6 +210,26 @@ export interface ReplyOptions {
    * send with plain-text content-type.
    */
   bodyHtml?: string;
+  /**
+   * The opening tag of the outer `<div>` the body renderer put around
+   * `bodyHtml` to carry the body font; the matching close is the final
+   * `</div>`. A provider that has to take the authored HTML apart before
+   * merging it uses this to tell that wrapper from the author's own markup.
+   * Unset when the body has no font: such a body is exactly what it was before
+   * fonts existed, and is to be handled exactly as it was.
+   */
+  bodyHtmlWrapperOpen?: string;
+  /**
+   * Smaller renderings of the same `bodyHtml`, most preferred first: the same
+   * content with less optional styling. A provider that adds content of its
+   * own (a quoted thread, a forwarded message) before applying a size limit
+   * uses `bodyHtml` when the assembled HTML fits; otherwise the first of these
+   * whose assembled HTML fits, reporting its index as `bodyHtmlFallbackUsed`.
+   * When none fits it uses the last one, also reported, with its usual
+   * oversize handling, so that what gets cut does not depend on the styling.
+   * A provider that adds nothing may ignore this. See `fitBodyHtml`.
+   */
+  bodyHtmlFallbacks?: BodyHtmlRendering[];
   /**
    * When false, reply only to the original sender. When true or omitted,
    * include the original thread's To/Cc recipients (reply-all). Providers

@@ -31,9 +31,14 @@ import {
   settleClaimFromThrow,
   AllowDuplicateSchema,
   ListStyleSchema,
+  FontFamilySchema,
+  FontSizeSchema,
+  resolveComposeFont,
   ActionWarningSchema,
   outlookNestedListWarning,
   collectWarnings,
+  fontOmissionWarning,
+  providerMergeOptions,
 } from './compose-helpers.js';
 import type { ActionWarning } from './compose-helpers.js';
 
@@ -80,6 +85,8 @@ const CreateDraftInput = z.object({
   force_black: z.boolean().optional()
     .describe('Wrap rendered HTML in a force-black div so Outlook dark mode does not hide the text. Default true.'),
   list_style: ListStyleSchema.optional(),
+  font_family: FontFamilySchema.optional(),
+  font_size: FontSizeSchema.optional(),
   attachments: z.array(AttachmentInputSchema).optional()
     .describe('Files to attach, maximum 25 MB per file. Each entry takes a sandboxed `path` or inline `base64`.'),
 });
@@ -89,7 +96,7 @@ export const createDraftAction: EmailAction<
   z.infer<typeof DraftOutput>
 > = {
   name: 'create_draft',
-  description: 'Create an email draft with to/cc/bcc recipients and an optional verified from address. Supports body_file with YAML frontmatter (to, cc, bcc, subject, reply_to, forward_of, format, force_black, list_style). Use forward_of for a forward retaining the original content and attachments, or reply_to for threaded reply drafts, where to and subject are derived from the parent message and may be omitted; pass reply_all=false with reply_to to draft a sender-only reply. For numbered items with lettered sub-paragraphs that someone will edit in Outlook, pass list_style: \'outlook\' so indenting a sub-paragraph does not renumber the list.',
+  description: 'Create an email draft with to/cc/bcc recipients and an optional verified from address. Supports body_file with YAML frontmatter (to, cc, bcc, subject, reply_to, forward_of, format, force_black, list_style, font_family, font_size). A markdown body is given the operator\'s default font unless font_family/font_size say otherwise. Use forward_of for a forward retaining the original content and attachments, or reply_to for threaded reply drafts, where to and subject are derived from the parent message and may be omitted; pass reply_all=false with reply_to to draft a sender-only reply. For numbered items with lettered sub-paragraphs that someone will edit in Outlook, pass list_style: \'outlook\' so indenting a sub-paragraph does not renumber the list.',
   input: CreateDraftInput,
   output: DraftOutput,
   annotations: { readOnlyHint: false, destructiveHint: false },
@@ -109,6 +116,12 @@ export const createDraftAction: EmailAction<
     const { to, cc, bcc, subject, replyTo, forwardOf, format, forceBlack, listStyle } = fields;
     if (replyTo && forwardOf) return { success: false, error: { code: 'INVALID_INPUT', message: 'forward_of and reply_to are mutually exclusive', recoverable: false } };
     let { body } = fields;
+
+    const resolvedFont = resolveComposeFont(ctx, fields);
+    if ('error' in resolvedFont) {
+      return { success: false, error: resolvedFont.error };
+    }
+    const { font } = resolvedFont;
 
     // Resolve attachments (sandboxed path reads + validation)
     const attResult = await resolveAttachments(input.attachments, pathSandbox(ctx));
@@ -150,7 +163,9 @@ export const createDraftAction: EmailAction<
     }
 
     // Render body: markdown → HTML by default
-    const rendered = renderEmailBody(body, { format, forceBlack, listStyle });
+    const rendered = renderEmailBody(body, {
+      format, forceBlack, listStyle, font, maxBytes: BODY_SIZE_LIMIT, fallbacks: Boolean(replyTo || forwardOf),
+    });
     let outBody = rendered.body;
     let outBodyHtml = rendered.bodyHtml;
 
@@ -163,6 +178,7 @@ export const createDraftAction: EmailAction<
     body = outBody;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(outBodyHtml, format, listStyle);
+    const fontWarning = fontOmissionWarning(rendered);
 
     // Provider-created reply/forward drafts retain original content.
     if (replyTo || forwardOf) {
@@ -187,6 +203,9 @@ export const createDraftAction: EmailAction<
           // "moving you to bcc" on a reply-all works without restating `to`.
           bcc: parsedBcc,
           bodyHtml: outBodyHtml,
+          // The provider adds the quoted or forwarded content and only then
+          // knows the final size: it falls back to less font before less content.
+          ...providerMergeOptions(rendered, outBodyHtml),
           attachments: attachments.length > 0 ? attachments : undefined,
           replyAll: input.reply_all,
         });
@@ -195,7 +214,11 @@ export const createDraftAction: EmailAction<
             authoredOnly: !input.include_quoted,
           })
           : {};
-        const warnings = collectWarnings(listWarning, bccVisibleWarning(previewResult.preview));
+        const warnings = collectWarnings(
+          listWarning,
+          fontOmissionWarning(rendered, result.bodyHtmlFallbackUsed),
+          bccVisibleWarning(previewResult.preview),
+        );
         return {
           success: result.success,
           draftId: result.draftId,
@@ -225,7 +248,7 @@ export const createDraftAction: EmailAction<
           authoredOnly: !input.include_quoted,
         })
         : {};
-      const warnings = collectWarnings(listWarning, bccVisibleWarning(previewResult.preview));
+      const warnings = collectWarnings(listWarning, fontWarning, bccVisibleWarning(previewResult.preview));
       return {
         success: result.success,
         draftId: result.draftId,
@@ -452,6 +475,8 @@ const UpdateDraftInput = z.object({
   force_black: z.boolean().optional()
     .describe('Wrap rendered HTML in a force-black div so Outlook dark mode does not hide the text. Default true.'),
   list_style: ListStyleSchema.optional(),
+  font_family: FontFamilySchema.optional(),
+  font_size: FontSizeSchema.optional(),
   attachments: z.array(AttachmentInputSchema).optional()
     .describe('Files to attach, maximum 25 MB per file. Omit to preserve the draft\'s existing attachments; provide an array (possibly empty) to replace them entirely.'),
 });
@@ -461,7 +486,7 @@ export const updateDraftAction: EmailAction<
   z.infer<typeof DraftOutput>
 > = {
   name: 'update_draft',
-  description: 'Update a draft email. Body edits are refused for reply drafts; non-reply body edits require replace_body=true and replace the body wholesale. Subject, recipients (to/cc/bcc), and attachments remain editable. Allowlist is enforced at send_draft time, not here.',
+  description: 'Update a draft email. Body edits are refused for reply drafts; non-reply body edits require replace_body=true and replace the body wholesale. font_family and font_size apply only when the call replaces the body; the stored body is not re-rendered to change its font. Subject, recipients (to/cc/bcc), and attachments remain editable. Allowlist is enforced at send_draft time, not here.',
   input: UpdateDraftInput,
   output: DraftOutput,
   annotations: { readOnlyHint: false, destructiveHint: false },
@@ -488,6 +513,14 @@ export const updateDraftAction: EmailAction<
 
     const { to, cc, bcc, subject, format, forceBlack, listStyle } = fields;
     let { body } = fields;
+
+    // Checked on every call, used only when the body is replaced: a draft's
+    // stored HTML is never re-rendered just to change its font.
+    const resolvedFont = resolveComposeFont(ctx, fields);
+    if ('error' in resolvedFont) {
+      return { success: false, error: resolvedFont.error };
+    }
+    const { font } = resolvedFont;
     const hasBodyEdit = input.body !== undefined || input.body_file !== undefined;
 
     // Lifecycle eligibility applies to every mutation. Origin is independent:
@@ -560,8 +593,9 @@ export const updateDraftAction: EmailAction<
     }
 
     let listWarning: ActionWarning | undefined;
+    let fontWarning: ActionWarning | undefined;
     if (hasBodyEdit) {
-      const rendered = renderEmailBody(body, { format, forceBlack, listStyle });
+      const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font, maxBytes: BODY_SIZE_LIMIT });
       let outBody = rendered.body;
       let outBodyHtml = rendered.bodyHtml;
       if (Buffer.byteLength(outBody, 'utf-8') > BODY_SIZE_LIMIT) {
@@ -571,6 +605,7 @@ export const updateDraftAction: EmailAction<
         outBodyHtml = truncateBody(outBodyHtml);
       }
       listWarning = outlookNestedListWarning(outBodyHtml, format, listStyle);
+      fontWarning = fontOmissionWarning(rendered);
       body = outBody;
       partial.body = body;
       if (outBodyHtml !== undefined) partial.bodyHtml = outBodyHtml;
@@ -588,6 +623,7 @@ export const updateDraftAction: EmailAction<
         : {};
       const warnings: ActionWarning[] = [];
       if (listWarning) warnings.push(listWarning);
+      if (fontWarning) warnings.push(fontWarning);
       if (result.success && subject !== undefined && isReplyDraft) {
         warnings.push({
           code: 'REPLY_SUBJECT_THREADING_WARNING',

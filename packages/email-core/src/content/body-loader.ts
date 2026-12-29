@@ -2,6 +2,7 @@
 import { open } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { parseFrontmatter, type FrontmatterFields } from './frontmatter.js';
+import type { BodyHtmlRendering } from '../types.js';
 import { assertPathInSafeDir, SAFE_READ_FLAGS, type PathSandboxInput } from './safe-path.js';
 
 export const BODY_SIZE_LIMIT = 3.5 * 1024 * 1024; // 3.5MB
@@ -78,6 +79,37 @@ export async function resolveBodyFile(
   }
 
   return { content: textContent };
+}
+
+/**
+ * Choose the authored HTML for a provider that assembles the final body itself
+ * (authored content plus a quoted thread or forwarded message) and only then
+ * knows its size.
+ *
+ * `assemble` builds the final HTML around one authored rendering. The result is
+ * `bodyHtml` assembled when that fits `maxBytes`; otherwise the first fallback
+ * whose assembled HTML fits, with its index. When none fits, it is the last
+ * fallback, the one with the least optional styling, with its index: the
+ * caller's oversize handling then cuts exactly what it would cut had there
+ * been no optional styling, so the styling cannot decide where the cut falls.
+ * Optional styling is thus given up before any content is.
+ */
+export function fitBodyHtml(
+  bodyHtml: BodyHtmlRendering,
+  fallbacks: readonly BodyHtmlRendering[] | undefined,
+  assemble: (authored: BodyHtmlRendering) => string,
+  maxBytes: number = BODY_SIZE_LIMIT,
+): { html: string; fallbackUsed?: number } {
+  const preferred = assemble(bodyHtml);
+  if (!fallbacks || fallbacks.length === 0 || Buffer.byteLength(preferred, 'utf-8') <= maxBytes) {
+    return { html: preferred };
+  }
+  const last = fallbacks.length - 1;
+  for (let index = 0; index < last; index++) {
+    const candidate = assemble(fallbacks[index]!);
+    if (Buffer.byteLength(candidate, 'utf-8') <= maxBytes) return { html: candidate, fallbackUsed: index };
+  }
+  return { html: assemble(fallbacks[last]!), fallbackUsed: last };
 }
 
 export function truncateBody(body: string, maxBytes: number = BODY_SIZE_LIMIT): string {

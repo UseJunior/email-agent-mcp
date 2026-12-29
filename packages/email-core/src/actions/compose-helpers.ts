@@ -8,9 +8,11 @@ import type { EmailReader } from '../providers/provider.js';
 import { resolveBodyFile } from '../content/body-loader.js';
 import { MAX_ATTACHMENT_SIZE, resolveAttachmentFile } from '../content/attachment-loader.js';
 import type { PathSandboxInput } from '../content/safe-path.js';
-import type { BodyFormat, ListStyle } from '../content/body-renderer.js';
-import { LIST_STYLES } from '../content/body-renderer.js';
+import type { BodyFormat, ListStyle, RenderedBody } from '../content/body-renderer.js';
+import { LIST_STYLES, TABLE_CELL_FONT_BUDGET } from '../content/body-renderer.js';
 import { findNestedListReorderHazards } from '../content/outlook-list-hazards.js';
+import { resolveFont } from '../content/font.js';
+import type { ResolvedFont } from '../content/font.js';
 import { parseAddressList } from '../utils/address.js';
 import { validateAttachment, sanitizeFilename } from './attachments.js';
 import {
@@ -21,7 +23,7 @@ import {
   isDeliveryProvenUnsent,
 } from '../security/send-ledger.js';
 import type { SendClaim, SendFingerprintInput } from '../security/send-ledger.js';
-import type { EmailAddress, EmailMessage, OutboundAttachment } from '../types.js';
+import type { EmailAddress, EmailMessage, OutboundAttachment, ReplyOptions } from '../types.js';
 
 // --- Error shape used by all actions ---
 
@@ -79,6 +81,10 @@ export interface ComposeFields {
   format?: BodyFormat;
   forceBlack?: boolean;
   listStyle?: ListStyle;
+  /** Per-message font family as written (frontmatter over parameter); see `resolveComposeFont`. */
+  fontFamily?: string;
+  /** Per-message font size as written (frontmatter over parameter); see `resolveComposeFont`. */
+  fontSize?: string;
   error?: ActionError;
 }
 
@@ -103,6 +109,8 @@ export async function resolveComposeFields(
     format?: BodyFormat;
     force_black?: boolean;
     list_style?: ListStyle;
+    font_family?: string;
+    font_size?: string;
   },
   sandbox?: PathSandboxInput,
   opts?: { bodyOptional?: boolean },
@@ -118,6 +126,8 @@ export async function resolveComposeFields(
   let format = input.format;
   let forceBlack = input.force_black;
   let listStyle = input.list_style;
+  let fontFamily = input.font_family;
+  let fontSize = input.font_size;
 
   if (input.body_file) {
     const bodyResult = await resolveBodyFile(input.body_file, sandbox);
@@ -139,6 +149,8 @@ export async function resolveComposeFields(
       if (fm.format !== undefined) format = fm.format;
       if (fm.force_black !== undefined) forceBlack = fm.force_black;
       if (fm.list_style !== undefined) listStyle = fm.list_style;
+      if (fm.font_family !== undefined) fontFamily = fm.font_family;
+      if (fm.font_size !== undefined) fontSize = fm.font_size;
     }
   } else if (input.body) {
     body = input.body;
@@ -149,7 +161,7 @@ export async function resolveComposeFields(
     };
   }
 
-  return { body: body ?? '', to, cc, bcc, subject, replyTo, forwardOf, draft, format, forceBlack, listStyle };
+  return { body: body ?? '', to, cc, bcc, subject, replyTo, forwardOf, draft, format, forceBlack, listStyle, fontFamily, fontSize };
 }
 
 // --- Body rendering options ---
@@ -173,6 +185,47 @@ export const ListStyleSchema = z.enum(LIST_STYLES as [ListStyle, ...ListStyle[]]
     + "sub-paragraphs, and items ending in a nested list are unchanged. Ignored when format is 'html' or 'text'.",
   );
 
+/**
+ * `font_family` on every compose action that renders a markdown body. Shared,
+ * like `ListStyleSchema`, so the four tool schemas cannot drift apart.
+ */
+export const FontFamilySchema = z.string()
+  .describe(
+    'Font for a markdown body, as a comma-separated list of font names with fallbacks, e.g. '
+    + '"Georgia, Times New Roman, serif". Names may use letters, digits, spaces, hyphens and underscores; '
+    + 'anything else is rejected with INVALID_FONT. Omit it to use the operator\'s default '
+    + '(AGENT_EMAIL_DEFAULT_FONT_FAMILY), or the built-in "Aptos, Calibri, Arial, sans-serif" when none is set. '
+    + 'Pass "none" to add no font family (a font_size set here or by the operator still applies). The font is '
+    + 'set on the body\'s wrapper div and repeated on each table cell, and covers only the content written in '
+    + 'this call, never a quoted thread. A body with very many table cells, or one at the email size limit, '
+    + 'gets less styling instead of being cut, and the response says so in warnings (FONT_TABLE_CELLS_UNSTYLED, '
+    + "FONT_NOT_APPLIED). Not applied when format is 'html' (the HTML keeps the fonts its author set) or "
+    + "'text', though an unusable value is still rejected.",
+  );
+
+/** `font_size` on every compose action that renders a markdown body. */
+export const FontSizeSchema = z.string()
+  .describe(
+    'Font size for a markdown body: a number from 6 to 96 in pt or px, e.g. "11pt" or "14px" (a bare number '
+    + 'means points). Omit it to use the operator\'s default (AGENT_EMAIL_DEFAULT_FONT_SIZE), or the built-in '
+    + '12pt when none is set. Pass "none" to add no font size. With font_family "none" and no size set anywhere, '
+    + "no font styling is added at all. Not applied when format is 'html' or 'text', though an unusable value "
+    + 'is still rejected.',
+  );
+
+/**
+ * The font for one message: the per-message values from `resolveComposeFields`
+ * (or the call's own parameters), over the operator default on the context,
+ * over the built-in default. An unusable per-message value is an INVALID_FONT
+ * error, to be returned before any provider call.
+ */
+export function resolveComposeFont(
+  ctx: ActionContext,
+  request: { fontFamily?: string; fontSize?: string },
+): ResolvedFont {
+  return resolveFont({ family: request.fontFamily, size: request.fontSize }, ctx.defaultFont);
+}
+
 // --- Warnings ---
 
 /** A non-fatal note on a successful (or attempted) compose call. */
@@ -186,6 +239,64 @@ export type ActionWarning = z.infer<typeof ActionWarningSchema>;
 export function collectWarnings(...candidates: Array<ActionWarning | undefined>): ActionWarning[] | undefined {
   const warnings = candidates.filter((w): w is ActionWarning => w !== undefined);
   return warnings.length > 0 ? warnings : undefined;
+}
+
+/**
+ * What a provider that adds a quoted thread or forwarded message needs besides
+ * the rendered body (see `ReplyOptions`): the renderer's wrapper tag, so the
+ * provider can tell it from the author's markup, and the less-styled
+ * renderings to fall back on, so the font is given up before any content is.
+ * Nothing when `sentHtml` is not the rendering itself, which means it was
+ * already over the size limit and cut.
+ */
+export function providerMergeOptions(
+  rendered: RenderedBody,
+  sentHtml: string | undefined,
+): Pick<ReplyOptions, 'bodyHtmlWrapperOpen' | 'bodyHtmlFallbacks'> {
+  if (sentHtml === undefined || sentHtml !== rendered.bodyHtml) return {};
+  return {
+    ...(rendered.wrapperOpen !== undefined ? { bodyHtmlWrapperOpen: rendered.wrapperOpen } : {}),
+    ...(rendered.fallbacks && rendered.fallbacks.length > 0
+      ? {
+        bodyHtmlFallbacks: rendered.fallbacks.map(({ bodyHtml, wrapperOpen }) =>
+          (wrapperOpen !== undefined ? { bodyHtml, wrapperOpen } : { bodyHtml })),
+      }
+      : {}),
+  };
+}
+
+/**
+ * Warn when a markdown body went out with less font styling than was asked
+ * for, because the full styling would have cost too many bytes. The styling
+ * is all that is reduced: the content is treated as it would be with no font.
+ *
+ * - `FONT_TABLE_CELLS_UNSTYLED`: the font is on the wrapper but not repeated
+ *   on the table cells.
+ * - `FONT_NOT_APPLIED`: the message with a font would not fit the email size
+ *   limit, so no font was added at all. It is then handled exactly as with the
+ *   font off, including being cut if it is over the limit regardless.
+ *
+ * `fallbackUsed` is the provider's `bodyHtmlFallbackUsed`: the index of the
+ * fallback it stored once the quoted content was added, if it used one.
+ */
+export function fontOmissionWarning(rendered: RenderedBody, fallbackUsed?: number): ActionWarning | undefined {
+  const used = fallbackUsed === undefined ? undefined : rendered.fallbacks?.[fallbackUsed]?.omits;
+  if (rendered.fontOmitted === true || used === 'font') {
+    return {
+      code: 'FONT_NOT_APPLIED',
+      message: 'No font was added: this message, with any quoted thread, is at or over the email size limit, or so '
+        + 'close that the font would not fit. It was handled exactly as it would be with the font off. Shorten it '
+        + 'to have the font applied.',
+    };
+  }
+  if (rendered.tableCellFontOmitted !== true && used !== 'table-cells') return undefined;
+  return {
+    code: 'FONT_TABLE_CELLS_UNSTYLED',
+    message: 'The font was set on the body but not repeated on each table cell, because that would have added more '
+      + `than ${TABLE_CELL_FONT_BUDGET / 1024} KB or pushed the message over the email size limit. Most mail clients `
+      + 'still show the table in the body font; classic Outlook for Windows may show table text in its own '
+      + 'default font. Split or shorten the table to keep the font on the cells.',
+  };
 }
 
 const HAZARD_LIST_LIMIT = 3;

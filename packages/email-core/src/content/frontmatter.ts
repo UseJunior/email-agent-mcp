@@ -14,9 +14,27 @@ export interface FrontmatterFields {
   format?: BodyFormat;
   force_black?: boolean;
   list_style?: ListStyle;
+  /**
+   * Font values as written in the file. They are validated by the compose
+   * action, not here, so an unusable value is rejected by name instead of the
+   * message going out in a font its author did not ask for.
+   */
+  font_family?: string;
+  font_size?: string;
 }
 
-const KNOWN_KEYS = new Set(['to', 'cc', 'bcc', 'subject', 'reply_to', 'forward_of', 'draft', 'format', 'force_black', 'list_style']);
+const KNOWN_KEYS = new Set(['to', 'cc', 'bcc', 'subject', 'reply_to', 'forward_of', 'draft', 'format', 'force_black', 'list_style', 'font_family', 'font_size']);
+
+/** True when `value` is wrapped in one complete pair of matching quotes. */
+function isQuoted(value: string): boolean {
+  const quote = value[0];
+  return value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote);
+}
+
+/** True for an empty value, or one that is only a quote pair around blank space. */
+function isBlankScalar(value: string): boolean {
+  return (isQuoted(value) ? value.slice(1, -1) : value).trim() === '';
+}
 
 export function parseFrontmatter(
   content: string,
@@ -52,6 +70,18 @@ export function parseFrontmatter(
     let value = trimmed.substring(colonIdx + 1).trim();
 
     if (!KNOWN_KEYS.has(key)) continue;
+
+    // Font values are handed to the compose action as written, so an unusable
+    // one is rejected by name there instead of being dropped here. A blank
+    // value, quoted or not, is not a font: it must not shadow the call's own
+    // parameter. A family keeps its quotes, since the list may quote individual
+    // names (`"Segoe UI", "Arial"`) and stripping the outer pair would
+    // unbalance them; a size loses one complete surrounding pair.
+    if (key === 'font_family' || key === 'font_size') {
+      if (isBlankScalar(value)) continue;
+      fields[key] = key === 'font_size' && isQuoted(value) ? value.slice(1, -1) : value;
+      continue;
+    }
 
     // Strip surrounding quotes
     if ((value.startsWith('"') && value.endsWith('"')) ||

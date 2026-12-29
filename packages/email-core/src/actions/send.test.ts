@@ -554,8 +554,9 @@ describe('email-write/Body Rendering', () => {
     expect(result.success).toBe(true);
     const sent = provider.getSentMessages()[0]!;
     expect(sent.bodyHtml).toContain('<table>');
-    expect(sent.bodyHtml).toContain('<th>a</th>');
-    expect(sent.bodyHtml).toContain('<td>1</td>');
+    // Cells carry the body font in their own style attribute (issue #292).
+    expect(sent.bodyHtml).toMatch(/<th style="[^"]*">a<\/th>/);
+    expect(sent.bodyHtml).toMatch(/<td style="[^"]*">1<\/td>/);
   });
 
   it('Scenario: format text bypasses rendering', async () => {
@@ -606,7 +607,8 @@ describe('email-write/Body Rendering', () => {
 
     expect(result.success).toBe(true);
     const sent = provider.getSentMessages()[0]!;
-    expect(sent.bodyHtml).toContain('<div style="color: #000000;">');
+    expect(sent.bodyHtml).toMatch(/^<div style="color: #000000;[^"]*">/);
+    expect(sent.bodyHtml!.match(/<div/g)).toHaveLength(1);
   });
 
   it('Scenario: force_black opt-out', async () => {
@@ -619,7 +621,7 @@ describe('email-write/Body Rendering', () => {
 
     expect(result.success).toBe(true);
     const sent = provider.getSentMessages()[0]!;
-    expect(sent.bodyHtml).not.toContain('<div style="color: #000000;">');
+    expect(sent.bodyHtml).not.toContain('color: #000000');
   });
 
   it('Scenario: Frontmatter format is authoritative', async () => {

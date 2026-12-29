@@ -40,6 +40,7 @@ import {
   withAuthenticatedRetry,
   validateScheduledSendAt,
   runScheduledWorkflow,
+  fitBodyHtml,
 } from '@usejunior/email-core';
 
 const BODY_SIZE_LIMIT = 3.5 * 1024 * 1024; // 3.5MB
@@ -1085,8 +1086,9 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
     // submitted for delivery, so any failure there is terminal and must NOT be
     // reported as ambiguous. Only the /send POST can leave delivery in doubt.
     let draftId: string;
+    let bodyHtmlFallbackUsed: number | undefined;
     try {
-      draftId = await this.prepareReplyDraft(messageId, body, opts);
+      ({ draftId, bodyHtmlFallbackUsed } = await this.prepareReplyDraft(messageId, body, opts));
     } catch (err) {
       if (err instanceof GraphAttachmentError) {
         const detail = err.draftId
@@ -1115,7 +1117,7 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
         }),
       };
     }
-    return { success: true, messageId: draftId };
+    return { success: true, messageId: draftId, ...(bodyHtmlFallbackUsed !== undefined ? { bodyHtmlFallbackUsed } : {}) };
   }
 
   private async validateDraftFrom(from?: EmailAddress): Promise<void> {
@@ -1354,8 +1356,8 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
 
   async createForwardDraft(messageId: string, body: string, opts?: ReplyOptions): Promise<DraftResult> {
     try {
-      const draftId = await this.prepareReplyDraft(messageId, body, opts, true);
-      return { success: true, draftId };
+      const prepared = await this.prepareReplyDraft(messageId, body, opts, true);
+      return { success: true, ...prepared };
     } catch (err) {
       if (err instanceof GraphAttachmentError) return { success: false, draftId: err.draftId, error: err.emailError };
       return { success: false, error: { code: err instanceof ProviderError ? err.code : 'DRAFT_FAILED', message: err instanceof Error ? err.message : 'Forward draft failed', recoverable: false } };
@@ -1366,8 +1368,8 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
     // Routes to createReply or createReplyAll based on opts.replyAll. Both Graph
     // endpoints preserve embedded images, CID references, and the auto-quoted thread.
     try {
-      const draftId = await this.prepareReplyDraft(messageId, body, opts);
-      return { success: true, draftId };
+      const prepared = await this.prepareReplyDraft(messageId, body, opts);
+      return { success: true, ...prepared };
     } catch (err) {
       if (err instanceof GraphAttachmentError) {
         return { success: false, draftId: err.draftId, error: err.emailError };
@@ -1430,7 +1432,7 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
     body: string,
     opts?: ReplyOptions,
     forward = false,
-  ): Promise<string> {
+  ): Promise<{ draftId: string; bodyHtmlFallbackUsed?: number }> {
     // Size preflight before creating the draft, so an oversize attachment
     // never leaves an orphan draft behind.
     const sizeError = checkGraphAttachmentLimits(opts?.attachments);
@@ -1463,10 +1465,18 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
       }
 
       const draftContent = typeof draftBody?.content === 'string' ? draftBody.content : '';
-      const callerFragment = opts?.bodyHtml !== undefined
-        ? stripHtmlBodyWrappers(opts.bodyHtml)
-        : wrapPlainTextAsHtml(body);
-      const merged = mergeQuotedReplyHtml(draftContent, callerFragment);
+      // The size is only known once Graph's quoted content is merged in. When
+      // the caller's preferred HTML would take the body past the limit, a
+      // less-styled rendering of the same content is used if that one fits
+      // (see ReplyOptions.bodyHtmlFallbacks), so styling goes before content.
+      const { html: merged, fallbackUsed: bodyHtmlFallbackUsed } = opts?.bodyHtml !== undefined
+        ? fitBodyHtml(
+          { bodyHtml: opts.bodyHtml, wrapperOpen: opts.bodyHtmlWrapperOpen },
+          opts.bodyHtmlFallbacks,
+          authored => mergeQuotedReplyHtml(draftContent, stripHtmlBodyWrappers(authored.bodyHtml, authored.wrapperOpen)),
+          BODY_SIZE_LIMIT,
+        )
+        : { html: mergeQuotedReplyHtml(draftContent, wrapPlainTextAsHtml(body)), fallbackUsed: undefined };
 
       const patch: Record<string, unknown> = {
         body: { contentType: 'HTML', content: truncateBody(merged) },
@@ -1550,7 +1560,7 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
         }
       }
 
-      return draft.id;
+      return { draftId: draft.id, ...(bodyHtmlFallbackUsed !== undefined ? { bodyHtmlFallbackUsed } : {}) };
     } catch (err) {
       if (err instanceof GraphAttachmentError) throw err;
       throw new GraphAttachmentError({
@@ -2359,15 +2369,66 @@ interface GraphRecipient {
 }
 
 /**
+ * Lowercase ASCII letters only. Unlike `toLowerCase`, the result always has the
+ * input's length (`İ` lowercases to two code units), so an index found in it
+ * is an index into the input.
+ */
+function asciiLowerCase(text: string): string {
+  return text.replace(/[A-Z]+/g, run => run.toLowerCase());
+}
+
+/** The lowercasing this reduction has always used; see `stripHtmlBodyWrappers`. */
+function unicodeLowerCase(text: string): string {
+  return text.toLowerCase();
+}
+
+const WRAPPER_CLOSE = '</div>';
+
+/**
  * Strip outer `<html>` / `<body>` wrappers from caller-supplied HTML so it can be
  * inserted as a fragment into Graph's auto-quoted reply document. `format: 'html'`
  * is a passthrough in body-renderer.ts, so callers may send full documents.
  *
+ * `wrapperOpen` is the opening tag of the div the body renderer put around the
+ * body to carry its font, when the caller says there is one
+ * (`ReplyOptions.bodyHtmlWrapperOpen`). That div is set aside first and put
+ * back around the result. Stripping across the div instead would take its
+ * opening tag with the document's and leave its closing tag behind. The
+ * wrapper is never guessed from the markup: a div the author wrote is content.
+ *
+ * With no wrapper named there is no font in the HTML, and the reduction is
+ * exactly the one this provider has always applied, so such a body is stored
+ * byte for byte as before. That includes locating tags in a Unicode-lowercased
+ * copy, whose offsets drift when a character ahead of `<body>` lengthens under
+ * lowercasing. Inside a named wrapper the font's own names (on table cells)
+ * could be such characters, so there the offsets are exact.
+ */
+function stripHtmlBodyWrappers(html: string, wrapperOpen?: string): string {
+  if (
+    wrapperOpen
+    && html.length >= wrapperOpen.length + WRAPPER_CLOSE.length
+    && html.startsWith(wrapperOpen)
+    && html.endsWith(WRAPPER_CLOSE)
+  ) {
+    const inner = html.slice(wrapperOpen.length, html.length - WRAPPER_CLOSE.length);
+    return wrapperOpen + stripDocumentWrappers(inner, true) + WRAPPER_CLOSE;
+  }
+  return stripDocumentWrappers(html, false);
+}
+
+/**
  * Uses indexOf-based parsing rather than regex to avoid backtracking on
  * adversarial input (caller-supplied HTML may be untrusted).
+ *
+ * `exact` is for content inside a named font wrapper. It differs from the
+ * long-standing reduction in two ways, both of which only ever keep more of
+ * what the author wrote: offsets are exact (see `stripHtmlBodyWrappers`), and
+ * trailing whitespace is removed only together with a closing tag after it.
+ * Without `exact` the reduction is the long-standing one, unchanged.
  */
-function stripHtmlBodyWrappers(html: string): string {
-  const lower = html.toLowerCase();
+function stripDocumentWrappers(html: string, exact: boolean): string {
+  const lowerCase = exact ? asciiLowerCase : unicodeLowerCase;
+  const lower = lowerCase(html);
 
   // Bail early if there's no <html> tag — input is already a fragment.
   const htmlOpenIdx = lower.indexOf('<html');
@@ -2383,25 +2444,26 @@ function stripHtmlBodyWrappers(html: string): string {
   const openTagEnd = outLower.indexOf('>', openTagIdx);
   if (openTagEnd >= 0) {
     out = out.slice(openTagEnd + 1);
-    outLower = out.toLowerCase();
+    outLower = lowerCase(out);
   }
 
   // Trim trailing whitespace, then strip up to one </html> and one </body>
   // suffix (in either order). This handles the common shapes
   // `…</body></html>`, `…</body>`, and `…</html>` produced by HTML serializers.
   for (let i = 0; i < 2; i++) {
-    out = out.trimEnd();
-    outLower = out.toLowerCase();
+    const trimmed = out.trimEnd();
+    outLower = lowerCase(trimmed);
     if (outLower.endsWith('</html>')) {
-      out = out.slice(0, -'</html>'.length);
-      outLower = out.toLowerCase();
+      out = trimmed.slice(0, -'</html>'.length);
       continue;
     }
     if (outLower.endsWith('</body>')) {
-      out = out.slice(0, -'</body>'.length);
-      outLower = out.toLowerCase();
+      out = trimmed.slice(0, -'</body>'.length);
       continue;
     }
+    // No closing tag here. The long-standing reduction still drops the
+    // whitespace it looked past; inside a font wrapper it is the author's.
+    if (!exact) out = trimmed;
     break;
   }
 

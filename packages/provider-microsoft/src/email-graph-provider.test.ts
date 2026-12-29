@@ -1022,6 +1022,235 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
       value: 'reply',
     });
   });
+
+  // Issue #292: the authored fragment arrives wrapped in a div carrying the
+  // body font. It must land ahead of the quoted thread without restyling it.
+  it('places a font-styled reply ahead of the quoted thread and leaves the thread byte-identical', async () => {
+    const fragment = '<div style="color: #000000; font-family: Georgia, serif; font-size: 11pt;"><p>Authored reply</p>\n</div>';
+
+    for (const method of ['createReplyDraft', 'createForwardDraft'] as const) {
+      const client = createMockClient({ post: vi.fn().mockResolvedValueOnce(quotedReplyResponse()) });
+      const provider = new GraphEmailProvider(client);
+
+      const result = await provider[method]('msg-1', 'Authored reply', {
+        bodyHtml: fragment,
+        to: [{ email: 'lee@example.test' }],
+      });
+      expect(result.success, method).toBe(true);
+
+      const patch = (client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } };
+      const merged = patch.body.content;
+      // The fragment appears once, whole, before Graph's divider and quoted header.
+      expect(merged.split(fragment), method).toHaveLength(2);
+      expect(merged.indexOf(fragment), method).toBeLessThan(merged.indexOf('<hr tabindex="-1"'));
+      // Take the fragment out and what remains is exactly what Graph assembled.
+      expect(merged.replace(fragment, ''), method).toBe(QUOTED_REPLY_BODY);
+    }
+  });
+
+  // Issue #292: the body's size is only known once Graph's quoted content is
+  // merged in. Optional styling goes before content does: a less-styled
+  // rendering is stored when the preferred one would be cut at the size limit.
+  it('Scenario: Provider stores a less-styled rendering when the preferred one does not fit', async () => {
+    const LIMIT = 3.5 * 1024 * 1024;
+    const bytes = (text: string): number => Buffer.byteLength(text, 'utf-8');
+    const CUT = 'truncated because it exceeded email size limits';
+    // Three renderings of one authored body: full styling, less, none.
+    const rendering = (styleBytes: number, fill: number): string =>
+      `<div data-style="${'s'.repeat(styleBytes)}"><p>${'x'.repeat(fill)}TAIL</p></div>`;
+    const overhead = bytes(QUOTED_REPLY_BODY) + bytes(rendering(0, 0));
+    // The unstyled rendering fills the limit exactly once merged.
+    const fill = LIMIT - overhead;
+    const full = rendering(4000, fill);
+    const less = rendering(60, fill);
+    const none = rendering(0, fill);
+
+    const run = async (
+      method: 'createReplyDraft' | 'createForwardDraft' | 'replyToMessage',
+      bodyHtml: string,
+      fallbacks?: string[],
+      quoted = QUOTED_REPLY_BODY,
+    ) => {
+      const client = createMockClient({
+        post: vi.fn().mockResolvedValueOnce(quotedReplyResponse({ body: { contentType: 'html', content: quoted } }))
+          .mockResolvedValue({}),
+      });
+      const result = await new GraphEmailProvider(client)[method]('msg-1', 'plain', {
+        bodyHtml,
+        bodyHtmlFallbacks: fallbacks?.map(html => ({ bodyHtml: html })),
+        to: [{ email: 'lee@example.test' }],
+      });
+      const patch = (client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } };
+      return { result, stored: patch.body.content };
+    };
+
+    for (const method of ['createReplyDraft', 'createForwardDraft', 'replyToMessage'] as const) {
+      // Without fallbacks the oversize body is cut, as it always was.
+      const cut = await run(method, full);
+      expect(cut.result.bodyHtmlFallbackUsed, method).toBeUndefined();
+      expect(cut.stored, method).toContain(CUT);
+      expect(cut.stored, method).not.toContain('TAIL');
+
+      // With them, the first rendering that fits is stored whole and reported.
+      const fitted = await run(method, full, [less, none]);
+      expect(fitted.result, method).toMatchObject({ success: true, bodyHtmlFallbackUsed: 1 });
+      expect(bytes(fitted.stored), method).toBe(LIMIT);
+      expect(fitted.stored, method).not.toContain(CUT);
+      expect(fitted.stored.replace(none, ''), method).toBe(QUOTED_REPLY_BODY);
+
+      // One byte of room more and the middle rendering is the one that fits.
+      const lessFits = rendering(1, fill - 1);
+      const middle = await run(method, full, [lessFits, rendering(0, fill - 1)]);
+      expect(middle.result.bodyHtmlFallbackUsed, method).toBe(0);
+      expect(middle.stored.replace(lessFits, ''), method).toBe(QUOTED_REPLY_BODY);
+
+      // A body that fits as preferred is stored as preferred.
+      const small = rendering(4000, 100);
+      const preferred = await run(method, small, [rendering(60, 100), rendering(0, 100)]);
+      expect(preferred.result.bodyHtmlFallbackUsed, method).toBeUndefined();
+      expect(preferred.stored.replace(small, ''), method).toBe(QUOTED_REPLY_BODY);
+
+      // When even the unstyled rendering is too big, the body is cut as it
+      // always was — and it is the unstyled rendering that is cut, so the
+      // styling has no say in where the cut falls: the stored body is exactly
+      // what is stored when the unstyled rendering is all the provider is given.
+      const tooBig = [rendering(4000, fill + 1), rendering(60, fill + 1), rendering(0, fill + 1)] as const;
+      const over = await run(method, tooBig[0], [tooBig[1], tooBig[2]]);
+      const plainOver = await run(method, tooBig[2]);
+      expect(over.result.bodyHtmlFallbackUsed, method).toBe(1);
+      expect(plainOver.result.bodyHtmlFallbackUsed, method).toBeUndefined();
+      expect(over.stored, method).toContain(CUT);
+      expect(over.stored, method).toBe(plainOver.stored);
+    }
+  });
+
+  // Issue #292: a reply already over the size limit is cut by the existing
+  // truncation, which keeps what precedes the last complete tag before the
+  // cutoff. Styling bytes ahead of the authored text would move that cutoff
+  // back into it; with the unstyled rendering used instead, they cannot.
+  it('cuts an oversized reply exactly as it would be cut with no optional styling', async () => {
+    const LIMIT = 3.5 * 1024 * 1024;
+    const wrapper = '<div style="font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;">';
+    const authored = `<div>${'x'.repeat(LIMIT - 120 - Buffer.byteLength(QUOTED_REPLY_BODY, 'utf-8') + 400)}<b>KEEP</b></div>`;
+    const stored = async (bodyHtml: string, options: Record<string, unknown> = {}): Promise<{ html: string; used?: number }> => {
+      const client = createMockClient({ post: vi.fn().mockResolvedValueOnce(quotedReplyResponse()) });
+      const result = await new GraphEmailProvider(client).createReplyDraft('msg-1', 'plain', { bodyHtml, ...options });
+      const patch = (client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } };
+      return { html: patch.body.content, used: result.bodyHtmlFallbackUsed };
+    };
+
+    const plain = await stored(authored);
+    expect(plain.html).toContain('truncated because it exceeded email size limits');
+    expect(plain.html).toContain('<b>KEEP</b></div>');
+
+    // The styled rendering alone would lose the authored text to the cut.
+    const styledAlone = await stored(`${wrapper}${authored}</div>`, { bodyHtmlWrapperOpen: wrapper });
+    expect(styledAlone.html).not.toContain('KEEP');
+
+    // With the unstyled rendering to fall back on, the result is the plain one.
+    const styled = await stored(`${wrapper}${authored}</div>`, {
+      bodyHtmlWrapperOpen: wrapper,
+      bodyHtmlFallbacks: [{ bodyHtml: authored }],
+    });
+    expect(styled.used).toBe(0);
+    expect(styled.html).toBe(plain.html);
+  });
+
+  // Issue #292: raw HTML passes through markdown, so the body renderer can wrap
+  // a whole document in its own div. The div stays, around the document's body.
+  it('Scenario: A full document inside the renderer wrapper keeps the wrapper', async () => {
+    // `wrapperOpen` is how the caller says which div is the renderer's own.
+    const merge = async (bodyHtml: string, bodyHtmlWrapperOpen?: string): Promise<string> => {
+      const client = createMockClient({ post: vi.fn().mockResolvedValueOnce(quotedReplyResponse()) });
+      await new GraphEmailProvider(client).createReplyDraft('msg-1', 'plain', { bodyHtml, bodyHtmlWrapperOpen });
+      return ((client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } }).body.content;
+    };
+    // The authored part of a merged body: what sits between Graph's <body> tag and its divider.
+    const bodyOpen = QUOTED_REPLY_BODY.slice(0, QUOTED_REPLY_BODY.indexOf('<hr tabindex="-1"'));
+    const authoredPart = (merged: string): string => {
+      expect(merged.startsWith(bodyOpen)).toBe(true);
+      const rest = QUOTED_REPLY_BODY.slice(bodyOpen.length);
+      expect(merged.endsWith(rest)).toBe(true);
+      return merged.slice(bodyOpen.length, merged.length - rest.length);
+    };
+    const document = '<!DOCTYPE html>\n<HTML><HEAD><title>t</title></HEAD><BODY class="b">100 units</BODY></HTML>\n';
+    // A font name whose Unicode lowercase form is longer than the name itself.
+    const wrappers = [
+      '<div style="color: #000000;">',
+      '<div style="font-family: İstanbul; font-size: 12pt;">',
+      '<div style="color: #000000; font-family: İstanbul, serif; font-size: 12pt;">',
+    ];
+
+    for (const wrapper of wrappers) {
+      // One document, with the authored body whole inside the wrapper and ahead of the quoted thread.
+      expect(authoredPart(await merge(`${wrapper}${document}</div>`, wrapper)), wrapper).toBe(`${wrapper}100 units</div>`);
+    }
+
+    // The same document with no wrapper is reduced to its body, as before.
+    expect(authoredPart(await merge(document))).toBe('100 units');
+    // Inside a named wrapper, offsets hold when a character ahead of the body
+    // lengthens under Unicode lowercasing, as a font name on a table cell can.
+    const titled = '<html><head><title>İİİ</title></head><body>100 units</body></html>';
+    for (const wrapper of wrappers) {
+      expect(authoredPart(await merge(`${wrapper}${titled}</div>`, wrapper)), wrapper).toBe(`${wrapper}100 units</div>`);
+    }
+    // With no wrapper named there is no font, and the body is reduced exactly
+    // as it always was — here including the long-standing drift of one
+    // character per such letter. Changing that is not this feature's business.
+    expect(authoredPart(await merge(titled))).toBe(' units');
+
+    // Trailing whitespace the author wrote stays inside a named wrapper unless
+    // a closing tag after it is being removed; with no wrapper named, the
+    // reduction trims it, as it always has.
+    const spaced = '<html><body>KEEP\u00a0\u00a0</body>';
+    for (const wrapper of wrappers) {
+      expect(authoredPart(await merge(`${wrapper}${spaced}</div>`, wrapper)), wrapper).toBe(`${wrapper}KEEP\u00a0\u00a0</div>`);
+    }
+    expect(authoredPart(await merge(spaced))).toBe('KEEP');
+    expect(authoredPart(await merge('<html><body>KEEP  \n</body>  </html>  ', undefined))).toBe('KEEP  \n');
+    expect(authoredPart(await merge(`${wrappers[0]}<html><body>KEEP  \n</body>  </html>  </div>`, wrappers[0])))
+      .toBe(`${wrappers[0]}KEEP  \n</div>`);
+
+    // A wrapped fragment is merged as it is.
+    const wrappedFragment = '<div style="color: #000000;"><p>Authored</p>\n</div>';
+    expect(authoredPart(await merge(wrappedFragment, '<div style="color: #000000;">'))).toBe(wrappedFragment);
+
+    // Whatever the content, the wrapper changes nothing but the wrapper: the
+    // three renderings the size fallback chooses between merge alike. That
+    // includes content the reduction handles poorly, and content that itself
+    // starts with a styled div and ends with a closing one.
+    const bodies = [
+      document,
+      '<!--a-->\n<html><body>100 units</body></html>',
+      '<!DOCTYPE html>\n<!--a-->\n<html><body>100\n<table><tr><td>B</td></tr></table>\n</body></html>',
+      '<p>Intro</p>\n<html><body>100 units</body></html>',
+      '<p>No document here</p>\n',
+      '<div style="color:red"><html><body>100 units</body></html></div>',
+      '<div style="color:red">A</div><!-- <html> --><div>B</div>',
+      '<div style="color:red">A</div><html><body><div>B</div>',
+      '<div style="color:red">A</div><html><body>100 units</body></html><div>B</div>',
+      '<div style="color: #000000;">A</div><html><body>100 units</body></html><div>B</div>',
+      '',
+    ];
+    for (const body of bodies) {
+      const bare = authoredPart(await merge(body));
+      for (const wrapper of wrappers) {
+        expect(authoredPart(await merge(`${wrapper}${body}</div>`, wrapper)), `${wrapper} ${body}`)
+          .toBe(`${wrapper}${bare}</div>`);
+      }
+    }
+
+    // A div the author wrote is content, never taken for the wrapper: with no
+    // wrapper named, these merge exactly as they did before the font existed.
+    expect(authoredPart(await merge('<div style="color:red">A</div><html><body><div>B</div>'))).toBe('<div>B</div>');
+    expect(authoredPart(await merge('<div style="color:red">A</div><!-- <html> --><div>B</div>'))).toBe(' --><div>B</div>');
+    expect(authoredPart(await merge('<div style="color: #000000;"><html><body>100 units</body></html></div>')))
+      .toBe('100 units</body></html></div>');
+    // A named wrapper that is not actually there is ignored.
+    expect(authoredPart(await merge('<p>Hi</p>', '<div style="color: #000000;">'))).toBe('<p>Hi</p>');
+    expect(authoredPart(await merge('<div style="color: #000000;">cut off', '<div style="color: #000000;">')))
+      .toBe('<div style="color: #000000;">cut off');
+  });
 });
 
 describe('provider-microsoft/Deferred Delivery via Graph Extended Property', () => {

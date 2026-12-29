@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { EmailProvider } from '../providers/provider.js';
 import type { SendLedger } from '../security/send-ledger.js';
 import type { AllowlistInput } from '../security/allowlist-policy.js';
+import type { FontDefaults } from '../content/font.js';
 import { listAttachmentsAction, downloadAttachmentAction, downloadMessageAction } from './attachments.js';
 import { getThreadAction } from './conversation.js';
 import { createDraftAction, sendDraftAction, updateDraftAction } from './draft.js';
@@ -32,6 +33,12 @@ export interface ActionContext {
   allowedDirs?: readonly string[];
   deleteEnabled?: boolean;
   hardDeleteAllowed?: boolean;
+  /**
+   * The operator's default font for rendered markdown bodies (see
+   * AGENT_EMAIL_DEFAULT_FONT_FAMILY / AGENT_EMAIL_DEFAULT_FONT_SIZE and
+   * `parseFontDefaults`). Absent means the built-in default applies.
+   */
+  defaultFont?: FontDefaults;
   rateLimiter?: ReservationRateLimiter | RateLimiter;
   /**
    * Duplicate-delivery guard. Optional only so tests can inject an isolated

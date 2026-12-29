@@ -4,6 +4,7 @@ import type { ActionContext, EmailAction } from './registry.js';
 import type { EmailAddress, EmailMessage } from '../types.js';
 import { checkSendAllowlist } from '../security/send-allowlist.js';
 import { isPlausibleMessageId } from '../security/reply-validation.js';
+import { BODY_SIZE_LIMIT } from '../content/body-loader.js';
 import { renderEmailBody } from '../content/body-renderer.js';
 import {
   checkMailboxRequired,
@@ -19,8 +20,15 @@ import {
   settleClaimFromThrow,
   AllowDuplicateSchema,
   ListStyleSchema,
+  FontFamilySchema,
+  FontSizeSchema,
+  resolveComposeFont,
   ActionWarningSchema,
   outlookNestedListWarning,
+  fontOmissionWarning,
+  providerMergeOptions,
+  type ActionWarning,
+  collectWarnings,
 } from './compose-helpers.js';
 
 const ReplyToEmailInput = z.object({
@@ -38,6 +46,8 @@ const ReplyToEmailInput = z.object({
   force_black: z.boolean().optional()
     .describe('Wrap rendered HTML in a force-black div so Outlook dark mode does not hide the text. Default true.'),
   list_style: ListStyleSchema.optional(),
+  font_family: FontFamilySchema.optional(),
+  font_size: FontSizeSchema.optional(),
   attachments: z.array(AttachmentInputSchema).optional()
     .describe('Files to attach, maximum 25 MB per file. Each entry takes a sandboxed `path` or inline `base64`.'),
   allow_duplicate: AllowDuplicateSchema.optional(),
@@ -162,13 +172,33 @@ export const replyToEmailAction: EmailAction<
     }
     const attachments = attResult.files!.length > 0 ? attResult.files : undefined;
 
+    // The font covers only the reply written here: providers put this HTML
+    // ahead of the quoted thread, which keeps its own markup.
+    const resolvedFont = resolveComposeFont(ctx, { fontFamily: input.font_family, fontSize: input.font_size });
+    if ('error' in resolvedFont) {
+      return { success: false, error: resolvedFont.error };
+    }
+
     // Render body: markdown → HTML by default
-    const rendered = renderEmailBody(input.body, { format: input.format, forceBlack: input.force_black, listStyle: input.list_style });
+    const rendered = renderEmailBody(input.body, {
+      format: input.format,
+      forceBlack: input.force_black,
+      listStyle: input.list_style,
+      font: resolvedFont.font,
+      maxBytes: BODY_SIZE_LIMIT,
+      fallbacks: true,
+    });
     const bodyPlain = rendered.body;
     const bodyHtml = rendered.bodyHtml;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(bodyHtml, input.format, input.list_style);
-    const warnings = listWarning ? { warnings: [listWarning] } : {};
+    // The provider adds the quoted thread and only then knows the final size:
+    // it gets the less-styled renderings to fall back on, and says if it used one.
+    const mergeOptions = providerMergeOptions(rendered, bodyHtml);
+    const warningsFor = (result: { bodyHtmlFallbackUsed?: number }): { warnings?: ActionWarning[] } => {
+      const all = collectWarnings(listWarning, fontOmissionWarning(rendered, result.bodyHtmlFallbackUsed));
+      return all ? { warnings: all } : {};
+    };
 
     // Draft branch — create reply draft, bypass allowlist
     if (input.draft) {
@@ -186,6 +216,7 @@ export const replyToEmailAction: EmailAction<
         const draftResult = await ctx.provider.createReplyDraft(input.message_id, bodyPlain, {
           cc: parsed.cc,
           bodyHtml,
+          ...mergeOptions,
           replyAll: input.reply_all,
           attachments,
         });
@@ -198,7 +229,7 @@ export const replyToEmailAction: EmailAction<
           success: draftResult.success,
           draftId: draftResult.draftId,
           ...previewResult,
-          ...warnings,
+          ...warningsFor(draftResult),
           error: draftResult.error ? {
             code: draftResult.error.code,
             message: draftResult.error.message,
@@ -257,6 +288,7 @@ export const replyToEmailAction: EmailAction<
       const result = await ctx.provider.replyToMessage(input.message_id, bodyPlain, {
         cc: parsed.cc,
         bodyHtml,
+        ...mergeOptions,
         replyAll: input.reply_all,
         attachments,
       });
@@ -270,7 +302,7 @@ export const replyToEmailAction: EmailAction<
       return {
         success: result.success,
         messageId: result.messageId,
-        ...warnings,
+        ...warningsFor(result),
         error: result.error ? {
             code: result.error.code,
             message: result.error.message,
