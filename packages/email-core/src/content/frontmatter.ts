@@ -25,13 +25,15 @@ export interface FrontmatterFields {
 
 const KNOWN_KEYS = new Set(['to', 'cc', 'bcc', 'subject', 'reply_to', 'forward_of', 'draft', 'format', 'force_black', 'list_style', 'font_family', 'font_size']);
 
+/** True when `value` is wrapped in one complete pair of matching quotes. */
+function isQuoted(value: string): boolean {
+  const quote = value[0];
+  return value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote);
+}
+
 /** True for an empty value, or one that is only a quote pair around blank space. */
 function isBlankScalar(value: string): boolean {
-  const quote = value[0];
-  const inner = value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
-    ? value.slice(1, -1)
-    : value;
-  return inner.trim() === '';
+  return (isQuoted(value) ? value.slice(1, -1) : value).trim() === '';
 }
 
 export function parseFrontmatter(
@@ -69,12 +71,15 @@ export function parseFrontmatter(
 
     if (!KNOWN_KEYS.has(key)) continue;
 
-    // A font family keeps its quotes: the list may quote individual names
-    // (`"Segoe UI", "Arial"`), which stripping the outer pair would unbalance.
-    // A blank value, quoted or not, is not a font: it must not shadow the
-    // call's own parameter.
-    if (key === 'font_family') {
-      if (!isBlankScalar(value)) fields.font_family = value;
+    // Font values are handed to the compose action as written, so an unusable
+    // one is rejected by name there instead of being dropped here. A blank
+    // value, quoted or not, is not a font: it must not shadow the call's own
+    // parameter. A family keeps its quotes, since the list may quote individual
+    // names (`"Segoe UI", "Arial"`) and stripping the outer pair would
+    // unbalance them; a size loses one complete surrounding pair.
+    if (key === 'font_family' || key === 'font_size') {
+      if (isBlankScalar(value)) continue;
+      fields[key] = key === 'font_size' && isQuoted(value) ? value.slice(1, -1) : value;
       continue;
     }
 
@@ -101,8 +106,6 @@ export function parseFrontmatter(
       // unknown values silently ignored — action layer falls back to default
     } else if (key === 'force_black') {
       fields.force_black = value.toLowerCase() === 'true';
-    } else if (key === 'font_size') {
-      if (value.trim() !== '') fields.font_size = value;
     } else if (key === 'list_style') {
       const lowered = value.toLowerCase();
       if ((LIST_STYLES as readonly string[]).includes(lowered)) {

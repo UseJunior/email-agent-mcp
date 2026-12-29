@@ -4,6 +4,7 @@ import type { ActionContext, EmailAction } from './registry.js';
 import type { EmailAddress, EmailMessage } from '../types.js';
 import { checkSendAllowlist } from '../security/send-allowlist.js';
 import { isPlausibleMessageId } from '../security/reply-validation.js';
+import { BODY_SIZE_LIMIT } from '../content/body-loader.js';
 import { renderEmailBody } from '../content/body-renderer.js';
 import {
   checkMailboxRequired,
@@ -24,7 +25,7 @@ import {
   resolveComposeFont,
   ActionWarningSchema,
   outlookNestedListWarning,
-  tableCellFontWarning,
+  fontOmissionWarning,
   collectWarnings,
 } from './compose-helpers.js';
 
@@ -182,12 +183,13 @@ export const replyToEmailAction: EmailAction<
       forceBlack: input.force_black,
       listStyle: input.list_style,
       font: resolvedFont.font,
+      maxBytes: BODY_SIZE_LIMIT,
     });
     const bodyPlain = rendered.body;
     const bodyHtml = rendered.bodyHtml;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(bodyHtml, input.format, input.list_style);
-    const bodyWarnings = collectWarnings(listWarning, tableCellFontWarning(rendered));
+    const bodyWarnings = collectWarnings(listWarning, fontOmissionWarning(rendered));
     const warnings = bodyWarnings ? { warnings: bodyWarnings } : {};
 
     // Draft branch — create reply draft, bypass allowlist

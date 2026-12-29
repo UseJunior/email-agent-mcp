@@ -1,62 +1,73 @@
 // Kept in its own file: `marked.use` changes process-wide marked state, and
-// vitest isolates that per test file.
-import { describe, it, expect, afterAll } from 'vitest';
+// vitest isolates that per test file. The first test renders with a font
+// before anything else has rendered, on purpose: a renderer registered through
+// `marked.use` only gets its parser when marked itself drives it.
+import { describe, it, expect, afterEach } from 'vitest';
 import { marked } from 'marked';
 import { renderEmailBody } from './body-renderer.js';
 
 const FONT = { family: 'Georgia, serif', size: '11pt' };
 const FONT_CSS = 'font-family: Georgia, serif; font-size: 11pt;';
+const MD = '# T\n\n**x**\n\n| a |\n| :- |\n| **1** |\n';
 
 describe('content/body-renderer — embedder marked extensions (issue #292)', () => {
-  afterAll(() => {
+  afterEach(() => {
     marked.setOptions(marked.getDefaults());
   });
 
-  it('keeps marked.use renderer overrides when a font is applied', () => {
+  it('Scenario: An embedder\'s marked renderer is left in charge', () => {
+    let headings = 0;
     marked.use({
       renderer: {
+        heading({ tokens }) {
+          headings += 1;
+          return `<h1 id="h${headings}">${this.parser.parseInline(tokens)}</h1>\n`;
+        },
         strong() {
           return '<b>CUSTOM</b>';
         },
+        // marked's convention for "use the built-in rendering".
+        table() {
+          return false;
+        },
         tablecell(token) {
-          // A cell the embedder builds itself, with its own class.
-          return `<${token.header ? 'th' : 'td'} class="cell">${this.parser.parseInline(token.tokens)}</${token.header ? 'th' : 'td'}>\n`;
+          if (token.header) return false;
+          return `<td title="a > b" class="cell">${this.parser.parseInline(token.tokens)}</td>\n`;
         },
       },
     });
     const configured = marked.defaults.renderer;
-    const md = '**x**\n\n| a |\n| - |\n| 1 |\n';
 
     for (const listStyle of ['default', 'outlook'] as const) {
-      const plain = renderEmailBody(md, { listStyle, forceBlack: false }).bodyHtml!;
-      const styled = renderEmailBody(md, { listStyle, forceBlack: false, font: FONT }).bodyHtml!;
+      // The styled rendering comes first, with nothing rendered before it.
+      headings = 0;
+      const styled = renderEmailBody(MD, { listStyle, forceBlack: false, font: FONT });
+      // Rendered once: a stateful extension is not run a second time.
+      expect(headings, listStyle).toBe(1);
 
+      headings = 0;
+      const plain = renderEmailBody(MD, { listStyle, forceBlack: false }).bodyHtml!;
+
+      // The font is on the wrapper; everything inside is the embedder's own output.
+      expect(styled, listStyle).toEqual({ body: MD, bodyHtml: `<div style="${FONT_CSS}">${plain}</div>` });
+      expect(plain, listStyle).toContain('<h1 id="h1">T</h1>');
       expect(plain, listStyle).toContain('<b>CUSTOM</b>');
-      expect(styled, listStyle).toContain('<b>CUSTOM</b>');
-      // The embedder's cell is styled, not rebuilt.
-      expect(styled, listStyle).toContain(`<th style="${FONT_CSS}" class="cell">a</th>`);
-      expect(styled, listStyle).toContain(`<td style="${FONT_CSS}" class="cell">1</td>`);
-      // Apart from the wrapper and cell styles, the two renderings agree.
-      expect(styled.replaceAll(` style="${FONT_CSS}"`, '').replace(/^<div>/, '').replace(/<\/div>$/, ''), listStyle)
-        .toBe(plain);
+      expect(plain, listStyle).toContain('<th align="left">a</th>');
+      expect(plain, listStyle).toContain('<td title="a > b" class="cell"><b>CUSTOM</b></td>');
     }
 
-    // The configured renderer itself is not replaced or given a new method.
+    // The configured renderer is not replaced.
     expect(marked.defaults.renderer).toBe(configured);
-    expect(renderEmailBody('**x**', { forceBlack: false }).bodyHtml).toBe('<p><b>CUSTOM</b></p>\n');
   });
 
-  it('leaves a cell alone when the embedder already styles it', () => {
+  it('still styles cells when an embedder adds extensions that are not renderer overrides', () => {
     marked.use({
-      renderer: {
-        tablecell(token) {
-          return `<td style="color: red">${this.parser.parseInline(token.tokens)}</td>\n`;
-        },
+      walkTokens(token) {
+        if (token.type === 'text' && token.text === '1') token.text = 'one';
       },
     });
+    expect(marked.defaults.renderer ?? null).toBeNull();
     const styled = renderEmailBody('| a |\n| - |\n| 1 |\n', { font: FONT }).bodyHtml!;
-    expect(styled).toContain('<td style="color: red">1</td>');
-    expect(styled).not.toContain(`<td style="${FONT_CSS}"`);
-    expect(styled.match(/<td[^>]*style=/g)).toHaveLength(2);
+    expect(styled).toContain(`<td style="${FONT_CSS}">one</td>`);
   });
 });

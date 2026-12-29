@@ -10,6 +10,8 @@ import { sendEmailAction } from './send.js';
 import { replyToEmailAction } from './reply.js';
 import { SendLedger } from '../security/send-ledger.js';
 import { parseFontDefaults, DEFAULT_FONT_FAMILY_ENV, DEFAULT_FONT_SIZE_ENV } from '../content/font.js';
+import { TABLE_CELL_FONT_BUDGET } from '../content/body-renderer.js';
+import { BODY_SIZE_LIMIT } from '../content/body-loader.js';
 import type { ActionContext } from './registry.js';
 
 const PARENT_ID = 'aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -264,10 +266,10 @@ describe('email-write/Body Font', () => {
     }))!;
 
     // Every cell carries the font itself and keeps its alignment.
-    expect(styled).toContain(`<th style="${css}" align="left">Item</th>`);
-    expect(styled).toContain(`<th style="${css}" align="right">Cost</th>`);
-    expect(styled).toContain(`<td style="${css}" align="left">Widget</td>`);
-    expect(styled).toContain(`<td style="${css}" align="right">12</td>`);
+    expect(styled).toContain(`<th align="left" style="${css}">Item</th>`);
+    expect(styled).toContain(`<th align="right" style="${css}">Cost</th>`);
+    expect(styled).toContain(`<td align="left" style="${css}">Widget</td>`);
+    expect(styled).toContain(`<td align="right" style="${css}">12</td>`);
     expect(styled.match(/<t[hd][\s>]/g)).toHaveLength(4);
     expect(styled.match(/<t[hd] [^>]*style="font-family/g)).toHaveLength(4);
 
@@ -330,6 +332,12 @@ describe('email-write/Body Font', () => {
     expect(text.error?.code).toBe('INVALID_FONT');
     const long = await createDraftAction.run(ctx, { ...base, font_family: `${'A'.repeat(198)},B` });
     expect(long.error?.code).toBe('INVALID_FONT');
+    // A lone quote in frontmatter is a malformed value, not a blank one.
+    for (const key of ['font_size', 'font_family']) {
+      await writeFile(join(testDir, 'quote.md'), `---\nto: pat@allowed.com\nsubject: Q\n${key}: "\n---\nHello`);
+      const quoted = await createDraftAction.run(ctx, { body_file: 'quote.md' });
+      expect(quoted.error?.code, key).toBe('INVALID_FONT');
+    }
     expect(provider.getDrafts().size).toBe(1);
   });
 
@@ -367,6 +375,59 @@ describe('email-write/Body Font', () => {
     // With the font off there is nothing to drop and nothing to warn about.
     const off = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Off', body: big, font_family: 'none' });
     expect(fontWarning(off)).toHaveLength(0);
+  });
+
+  it('Scenario: The font never costs a body its content', async () => {
+    const bytes = (text: string): number => Buffer.byteLength(text, 'utf-8');
+    const codes = (result: { warnings?: Array<{ code: string }> }) =>
+      (result.warnings ?? []).map(w => w.code).filter(code => code.startsWith('FONT_'));
+    const table = `| a | b | c | d |\n| - | - | - | - |\n${'| 1 | 2 | 3 | 4 |\n'.repeat(100)}`;
+    const withFiller = (fill: number): string => `${table}\n${'x'.repeat(fill)}TAIL`;
+    const cellAttribute = ' style="font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;"';
+    const cellBytes = 404 * bytes(cellAttribute);
+    // The cell styles are well inside their own budget; only the email size limit is in play.
+    expect(cellBytes).toBeLessThan(TABLE_CELL_FONT_BUDGET);
+    const fixed = bytes(`${BUILT_IN_WRAPPER}${plainRender(withFiller(0))}</div>`);
+
+    // Fully styled, this body is exactly at the limit: nothing is dropped.
+    const atLimit = withFiller(BODY_SIZE_LIMIT - fixed - cellBytes);
+    const whole = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'At', body: atLimit });
+    expect(codes(whole)).toEqual([]);
+    const wholeHtml = provider.getDrafts().get(whole.draftId!)!.bodyHtml!;
+    expect(bytes(wholeHtml)).toBe(BODY_SIZE_LIMIT);
+    expect(wholeHtml.match(/<t[hd] style=/g)).toHaveLength(404);
+    expect(wholeHtml.endsWith('TAIL</p>\n</div>')).toBe(true);
+
+    // One byte more and the cell styles would push it over: they go, the content stays.
+    const over = withFiller(BODY_SIZE_LIMIT - fixed - cellBytes + 1);
+    const expected = `${BUILT_IN_WRAPPER}${plainRender(over)}</div>`;
+    const created = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Over', body: over });
+    expect(codes(created)).toEqual(['FONT_TABLE_CELLS_UNSTYLED']);
+    expect(provider.getDrafts().get(created.draftId!)!.bodyHtml).toBe(expected);
+
+    const updated = await updateDraftAction.run(ctx, { draft_id: whole.draftId!, body: over, replace_body: true });
+    expect(codes(updated)).toEqual(['FONT_TABLE_CELLS_UNSTYLED']);
+    expect(provider.getDrafts().get(whole.draftId!)!.bodyHtml).toBe(expected);
+
+    const sent = await sendEmailAction.run(ctx, { to: 'pat@allowed.com', subject: 'Over', body: over });
+    expect(codes(sent)).toEqual(['FONT_TABLE_CELLS_UNSTYLED']);
+    expect(provider.getSentMessages()[0]!.bodyHtml).toBe(expected);
+
+    const replied = await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: over });
+    expect(codes(replied)).toEqual(['FONT_TABLE_CELLS_UNSTYLED']);
+    expect(provider.getSentMessages()[1]!.bodyHtml).toBe(expected);
+
+    // A body that fits only without any font goes out exactly as it would with the font off.
+    const noFontFixed = bytes(`<div style="color: #000000;">${plainRender(withFiller(0))}</div>`);
+    const full = withFiller(BODY_SIZE_LIMIT - noFontFixed);
+    const bare = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Full', body: full });
+    expect(codes(bare)).toEqual(['FONT_NOT_APPLIED']);
+    const bareHtml = provider.getDrafts().get(bare.draftId!)!.bodyHtml!;
+    expect(bareHtml).toBe(`<div style="color: #000000;">${plainRender(full)}</div>`);
+    expect(bytes(bareHtml)).toBe(BODY_SIZE_LIMIT);
+    const off = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Full', body: full, font_family: 'none' });
+    expect(codes(off)).toEqual([]);
+    expect(provider.getDrafts().get(off.draftId!)!.bodyHtml).toBe(bareHtml);
   });
 
   it('Scenario: Every compose action accepts font parameters', async () => {

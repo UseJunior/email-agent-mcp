@@ -5,6 +5,7 @@
 // Ref: `~/Projects/foam-notes/scripts/save_draft_to_outlook.py` uses the same
 // approach (python-markdown with `nl2br`+`extra`, force-black wrapper).
 
+import { randomUUID } from 'node:crypto';
 import { marked, Renderer } from 'marked';
 import type { MarkedOptions, Tokens } from 'marked';
 import { fontDeclarations } from './font.js';
@@ -50,6 +51,13 @@ export interface RenderOptions {
    * 'html' (the author's markup carries its own fonts) or 'text'.
    */
   font?: EmailFont;
+  /**
+   * The size limit the caller will hold the HTML to, in UTF-8 bytes. A font is
+   * never the reason a body exceeds it: if the font's table-cell styles, or
+   * the font altogether, would push a body that otherwise fits past the limit,
+   * they are left out (see `RenderedBody`). Default: no limit.
+   */
+  maxBytes?: number;
 }
 
 export interface RenderedBody {
@@ -65,49 +73,60 @@ export interface RenderedBody {
    */
   bodyHtml?: string;
   /**
-   * True when a font was applied to the wrapper but not repeated on the table
-   * cells, because doing so would have added more than
-   * `TABLE_CELL_FONT_BUDGET` bytes. Absent otherwise.
+   * True when the font is on the wrapper but was not repeated on the table
+   * cells markdown produced: doing so would have added more than
+   * `TABLE_CELL_FONT_BUDGET` bytes or pushed the body past `maxBytes`. Absent
+   * otherwise.
    */
-  tableCellFontOmitted?: boolean;
+  tableCellFontOmitted?: true;
+  /**
+   * True when no font was added at all, because even the wrapper's font
+   * declarations would have pushed a body that otherwise fits past `maxBytes`.
+   * The HTML is then exactly what it would be without a font. Absent otherwise.
+   */
+  fontOmitted?: true;
 }
 
 /**
  * The most bytes the per-cell font may add to one body. Repeating the font on
  * every table cell multiplies the size of a table-heavy body several times
- * over; past this, a body that used to fit could be cut at the email size
- * limit. Beyond the budget the cells are left as marked renders them and only
- * the wrapper carries the font.
+ * over. The authored body is protected by `maxBytes`; this budget bounds what
+ * the font can add to a reply or forward, where a provider appends quoted
+ * content of a size the renderer cannot see before applying the same limit.
+ * Past it, the cells are left as marked renders them and only the wrapper
+ * carries the font.
  */
-export const TABLE_CELL_FONT_BUDGET = 128 * 1024;
+export const TABLE_CELL_FONT_BUDGET = 64 * 1024;
 
 /**
- * A renderer for one call that repeats the font on each table cell. Classic
- * Outlook for Windows renders with Word, which can reset inherited font
- * properties inside a table, so a wrapper-only font can leave table text in
- * Times New Roman; the usual remedy is the font inline on every cell. Lists
- * and paragraphs inherit the wrapper's font and keep their markup.
+ * marked's renderer with a slot on each table cell where the font's `style`
+ * attribute may go. Classic Outlook for Windows renders with Word, which can
+ * reset inherited font properties inside a table, so a wrapper-only font can
+ * leave table text in Times New Roman; the usual remedy is the font inline on
+ * every cell. Lists and paragraphs inherit the wrapper's font and keep marked's
+ * markup.
  *
- * It inherits from whatever renderer marked is configured with, so an
- * embedder's `marked.use({ renderer })` overrides still apply, and it styles
- * the cell that renderer produces instead of rebuilding it. A cell whose
- * opening tag is not a plain `<th>`/`<td>`, or already has a `style`, is left
- * alone.
+ * The cell is marked's own markup with the slot after the `align` attribute.
+ * The slot is filled or removed once the whole body has been rendered and its
+ * size is known, so the body is rendered exactly once.
  */
-function tableCellFontRenderer(css: string, tally: { bytes: number }): Renderer {
-  const base = marked.defaults.renderer ?? new Renderer();
-  const renderer = Object.create(base) as Renderer;
-  const attribute = ` style="${css}"`;
-  const attributeBytes = Buffer.byteLength(attribute, 'utf-8');
-  renderer.tablecell = function tablecell(this: Renderer, token: Tokens.TableCell): string {
-    const cell = base.tablecell.call(this, token);
-    const tag = /^<t[hd](?=[\s>])(?![^>]*\sstyle\s*=)/i.exec(cell);
-    if (!tag) return cell;
-    tally.bytes += attributeBytes;
-    return tag[0] + attribute + cell.slice(tag[0].length);
-  };
-  return renderer;
+class TableCellSlotRenderer extends Renderer {
+  constructor(private readonly slot: string) {
+    super();
+  }
+
+  override tablecell(token: Tokens.TableCell): string {
+    const content = this.parser.parseInline(token.tokens);
+    const tag = token.header ? 'th' : 'td';
+    const align = token.align ? ` align="${token.align}"` : '';
+    return `<${tag}${align}${this.slot}>${content}</${tag}>\n`;
+  }
 }
+
+const utf8Bytes = (text: string): number => Buffer.byteLength(text, 'utf-8');
+
+/** `inner` in a div carrying `css`, or bare when there is nothing to carry. */
+const wrap = (inner: string, css: string): string => (css === '' ? inner : `<div style="${css}">${inner}</div>`);
 
 /**
  * Render an email body for transport.
@@ -128,10 +147,12 @@ function tableCellFontRenderer(css: string, tally: { bytes: number }): Renderer 
  *
  * With `font`, a markdown body also carries that font: on the force-black div
  * when there is one (so the wrapper count does not grow), otherwise on a div of
- * its own, and on each rendered table cell — unless the cells would add more
- * than `TABLE_CELL_FONT_BUDGET` bytes, in which case they are left unstyled
- * and `tableCellFontOmitted` is set. Without `font` the output is exactly what
- * it was before the option existed.
+ * its own, and on each table cell markdown produces. The cells are left
+ * unstyled (`tableCellFontOmitted`) when styling them would add more than
+ * `TABLE_CELL_FONT_BUDGET` bytes or push the body past `maxBytes`, and the font
+ * is left out entirely (`fontOmitted`) when the wrapper's declarations alone
+ * would push an otherwise fitting body past `maxBytes`. Without `font` the
+ * output is exactly what it was before the option existed.
  */
 export function renderEmailBody(raw: string, opts: RenderOptions = {}): RenderedBody {
   const format: BodyFormat = opts.format ?? 'markdown';
@@ -140,9 +161,11 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
     return { body: raw };
   }
 
-  // The font belongs to markdown bodies only: HTML is passed through as its
-  // author wrote it.
-  const fontCss = format === 'markdown' ? fontDeclarations(opts.font) : '';
+  const blackCss = opts.forceBlack !== false ? 'color: #000000;' : '';
+  if (format === 'html') {
+    // Passed through as its author wrote it: no font.
+    return { body: raw, bodyHtml: wrap(raw, blackCss) };
+  }
 
   const renderMarkdown = (renderer?: Renderer): string => {
     const markedOptions: MarkedOptions = { breaks: true, gfm: true, ...(renderer ? { renderer } : {}) };
@@ -152,26 +175,46 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
       : marked.parse(raw, { ...markedOptions, async: false }) as string;
   };
 
-  let html: string;
-  let tableCellFontOmitted = false;
-  if (format === 'html') {
-    html = raw;
-  } else if (fontCss === '') {
-    html = renderMarkdown();
+  const fontCss = fontDeclarations(opts.font);
+  if (fontCss === '') {
+    return { body: raw, bodyHtml: wrap(renderMarkdown(), blackCss) };
+  }
+
+  // Cells get a slot only when marked has its stock renderer. An embedder who
+  // registered renderer overrides with `marked.use` keeps that renderer
+  // untouched, cells included, and gets the font on the wrapper alone.
+  let plain: string;
+  let slotted: string | undefined;
+  let slot = '';
+  let cells = 0;
+  if (marked.defaults.renderer == null) {
+    // Unguessable, so nothing the author wrote can be mistaken for a slot.
+    slot = ` data-font-slot="${randomUUID()}"`;
+    slotted = renderMarkdown(new TableCellSlotRenderer(slot));
+    const pieces = slotted.split(slot);
+    cells = pieces.length - 1;
+    plain = pieces.join('');
   } else {
-    // A fresh renderer per call: the parser attaches itself to the one it is given.
-    const tally = { bytes: 0 };
-    html = renderMarkdown(tableCellFontRenderer(fontCss, tally));
-    if (tally.bytes > TABLE_CELL_FONT_BUDGET) {
-      html = renderMarkdown();
-      tableCellFontOmitted = true;
-    }
+    plain = renderMarkdown();
   }
 
-  const wrapperCss = [opts.forceBlack !== false ? 'color: #000000;' : '', fontCss].filter(Boolean).join(' ');
-  if (wrapperCss !== '') {
-    html = `<div style="${wrapperCss}">${html}</div>`;
-  }
+  const attribute = ` style="${fontCss}"`;
+  const fontWrapperCss = [blackCss, fontCss].filter(Boolean).join(' ');
+  const limit = opts.maxBytes ?? Number.POSITIVE_INFINITY;
+  const plainBytes = utf8Bytes(plain);
+  const cellBytes = cells * utf8Bytes(attribute);
+  const withFontWrapper = plainBytes + utf8Bytes(wrap('', fontWrapperCss));
+  const withoutFont = plainBytes + utf8Bytes(wrap('', blackCss));
 
-  return { body: raw, bodyHtml: html, ...(tableCellFontOmitted ? { tableCellFontOmitted } : {}) };
+  if (cells > 0 && cellBytes <= TABLE_CELL_FONT_BUDGET && withFontWrapper + cellBytes <= limit) {
+    return { body: raw, bodyHtml: wrap(slotted!.replaceAll(slot, attribute), fontWrapperCss) };
+  }
+  if (withFontWrapper > limit && withoutFont <= limit) {
+    return { body: raw, bodyHtml: wrap(plain, blackCss), fontOmitted: true };
+  }
+  return {
+    body: raw,
+    bodyHtml: wrap(plain, fontWrapperCss),
+    ...(cells > 0 ? { tableCellFontOmitted: true as const } : {}),
+  };
 }

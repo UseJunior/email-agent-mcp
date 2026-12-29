@@ -31,7 +31,7 @@ import {
   resolveComposeFont,
   ActionWarningSchema,
   outlookNestedListWarning,
-  tableCellFontWarning,
+  fontOmissionWarning,
   collectWarnings,
 } from './compose-helpers.js';
 
@@ -169,7 +169,7 @@ export const sendEmailAction: EmailAction<
     // Render body for transport: markdown → HTML by default.
     // Provider branches on bodyHtml to pick HTML vs Text content-type; the
     // raw source stays in `body` as a plain-text fallback.
-    const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font });
+    const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font, maxBytes: BODY_SIZE_LIMIT });
     let outBody = rendered.body;
     let outBodyHtml = rendered.bodyHtml;
 
@@ -183,7 +183,7 @@ export const sendEmailAction: EmailAction<
     body = outBody;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(outBodyHtml, format, listStyle);
-    const bodyWarnings = collectWarnings(listWarning, tableCellFontWarning(rendered));
+    const bodyWarnings = collectWarnings(listWarning, fontOmissionWarning(rendered));
     const warnings = bodyWarnings ? { warnings: bodyWarnings } : {};
 
     // Draft workflow — skip allowlist check and rate limit

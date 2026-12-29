@@ -79,10 +79,10 @@ export type FontValueResult =
 export function normalizeFontFamily(raw: string): FontValueResult {
   // Whitespace around the whole value is tolerated; inside it, only plain
   // spaces are (see `spaces`), so a line break or tab is never dropped silently.
-  let value = raw.trim();
-  if (value.length > MAX_FAMILY_INPUT_LENGTH) {
+  if (raw.length > MAX_FAMILY_INPUT_LENGTH) {
     return { ok: false, reason: `font family is longer than ${MAX_FAMILY_INPUT_LENGTH} characters` };
   }
+  let value = raw.trim();
   // A quote pair around the whole list (`"Georgia, serif"`, the YAML habit) is
   // dropped; quotes around individual names are handled per name below.
   const outer = value[0];

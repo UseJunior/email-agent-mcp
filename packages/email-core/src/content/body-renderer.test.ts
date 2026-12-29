@@ -71,10 +71,12 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     const { bodyHtml, body } = renderEmailBody(TABLE_MD, { font: FONT });
     expect(bodyHtml).toMatch(new RegExp(`^<div style="color: #000000; ${FONT_CSS}">`));
     expect(bodyHtml).toMatch(/<\/div>$/);
-    expect(bodyHtml).toContain(`<th style="${FONT_CSS}" align="left">a</th>`);
-    expect(bodyHtml).toContain(`<th style="${FONT_CSS}" align="right">b</th>`);
-    expect(bodyHtml).toContain(`<td style="${FONT_CSS}" align="left">1</td>`);
-    expect(bodyHtml).toContain(`<td style="${FONT_CSS}" align="right">2</td>`);
+    expect(bodyHtml).toContain(`<th align="left" style="${FONT_CSS}">a</th>`);
+    expect(bodyHtml).toContain(`<th align="right" style="${FONT_CSS}">b</th>`);
+    expect(bodyHtml).toContain(`<td align="left" style="${FONT_CSS}">1</td>`);
+    expect(bodyHtml).toContain(`<td align="right" style="${FONT_CSS}">2</td>`);
+    // The slot the cells were rendered with never reaches the output.
+    expect(bodyHtml).not.toContain('data-font-slot');
     // No cell is left without the font, and the plain-text fallback is untouched.
     expect(bodyHtml).not.toMatch(/<t[hd](?=[\s>])(?![^>]*style=)[^>]*>/);
     expect(body).toBe(TABLE_MD);
@@ -141,6 +143,7 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     const within = renderEmailBody(table(fits), { font: FONT });
     expect(within.tableCellFontOmitted).toBeUndefined();
     expect(within.bodyHtml!.match(/<t[hd] style=/g)).toHaveLength((fits + 1) * 4);
+    expect(within.bodyHtml).not.toContain('data-font-slot');
 
     const over = renderEmailBody(table(fits + 1), { font: FONT });
     expect(over.tableCellFontOmitted).toBe(true);
@@ -155,6 +158,73 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     const plainBytes = Buffer.byteLength(renderEmailBody(huge).bodyHtml!, 'utf-8');
     const styledBytes = Buffer.byteLength(renderEmailBody(huge, { font: FONT }).bodyHtml!, 'utf-8');
     expect(styledBytes - plainBytes).toBe(FONT_CSS.length + 1);
+  });
+
+  it('Scenario: A font never pushes a body past its size limit', () => {
+    const md = `${TABLE_MD}\n\n${'x'.repeat(2000)}TAIL`;
+    const bytes = (html: string): number => Buffer.byteLength(html, 'utf-8');
+
+    for (const listStyle of ['default', 'outlook'] as const) {
+      const noFont = renderEmailBody(md, { listStyle }).bodyHtml!;
+      const wrapperOnly = noFont.replace('<div style="color: #000000;">', `<div style="color: #000000; ${FONT_CSS}">`);
+      const full = renderEmailBody(md, { listStyle, font: FONT }).bodyHtml!;
+      expect(noFont, listStyle).toContain('TAIL');
+      expect(bytes(noFont)).toBeLessThan(bytes(wrapperOnly));
+      expect(bytes(wrapperOnly)).toBeLessThan(bytes(full));
+
+      // Room for everything: fully styled, at the limit exactly.
+      expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(full) }), listStyle)
+        .toEqual({ body: md, bodyHtml: full });
+
+      // One byte short of the cell styles: the wrapper keeps the font, the cells do not.
+      expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(full) - 1 }), listStyle)
+        .toEqual({ body: md, bodyHtml: wrapperOnly, tableCellFontOmitted: true });
+      expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(wrapperOnly) }), listStyle)
+        .toEqual({ body: md, bodyHtml: wrapperOnly, tableCellFontOmitted: true });
+
+      // One byte short of the wrapper's font: exactly the output without a font.
+      expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(wrapperOnly) - 1 }), listStyle)
+        .toEqual({ body: md, bodyHtml: noFont, fontOmitted: true });
+      expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(noFont) }), listStyle)
+        .toEqual({ body: md, bodyHtml: noFont, fontOmitted: true });
+
+      // A body that does not fit even without a font is not the font's doing:
+      // it keeps the wrapper font and the caller's own size handling applies.
+      expect(renderEmailBody(md, { listStyle, font: FONT, maxBytes: bytes(noFont) - 1 }), listStyle)
+        .toEqual({ body: md, bodyHtml: wrapperOnly, tableCellFontOmitted: true });
+    }
+
+    // No table, nothing to omit; with force-black off the fallback is the bare rendering.
+    expect(renderEmailBody('Hi', { font: FONT, maxBytes: 1000 }).tableCellFontOmitted).toBeUndefined();
+    expect(renderEmailBody('Hi', { font: FONT, forceBlack: false, maxBytes: 11 }))
+      .toEqual({ body: 'Hi', bodyHtml: '<p>Hi</p>\n', fontOmitted: true });
+
+    // The limit plays no part without a font, or for html and text.
+    expect(renderEmailBody(md, { maxBytes: 10 }).bodyHtml).toBe(renderEmailBody(md).bodyHtml);
+    expect(renderEmailBody('<p>x</p>', { format: 'html', font: FONT, maxBytes: 1 }).bodyHtml)
+      .toBe('<div style="color: #000000;"><p>x</p></div>');
+  });
+
+  it('leaves text that looks like a cell slot or a styled cell exactly as written', () => {
+    const rawCell = `<td data-font-slot="00000000-0000-0000-0000-000000000000" style="${FONT_CSS}">raw</td>`;
+    const md = [
+      'A `data-font-slot="x"` mention.',
+      '',
+      `<table><tr>${rawCell}</tr></table>`,
+      '',
+      '| a |',
+      '| - |',
+      '| 1 |',
+    ].join('\n');
+    const styled = renderEmailBody(md, { font: FONT }).bodyHtml!;
+    expect(styled).toContain('<code>data-font-slot=&quot;x&quot;</code>');
+    expect(styled).toContain(rawCell);
+    expect(styled).toContain(`<td style="${FONT_CSS}">1</td>`);
+    // Short of room for the cell styles, the author's own cell is still untouched.
+    const unstyled = renderEmailBody(md, { font: FONT, maxBytes: Buffer.byteLength(styled, 'utf-8') - 1 });
+    expect(unstyled.tableCellFontOmitted).toBe(true);
+    expect(unstyled.bodyHtml).toContain(rawCell);
+    expect(unstyled.bodyHtml).toContain('<td>1</td>');
   });
 
   it('does not rewrite a raw HTML table written inside markdown', () => {
@@ -193,9 +263,14 @@ describe('content-engine/Frontmatter Format Override', () => {
     // An unusable value is kept for the action to reject, not dropped here.
     expect(parseFrontmatter('---\nfont_family: Arial; color: red\n---\nB').frontmatter?.font_family)
       .toBe('Arial; color: red');
-    // A blank value is not a font.
+    // A blank value, quoted or not, is not a font.
     expect(parseFrontmatter('---\nsubject: S\nfont_family:\nfont_size:\n---\nB').frontmatter)
       .toEqual({ subject: 'S' });
+    expect(parseFrontmatter('---\nsubject: S\nfont_family: ""\nfont_size: \'  \'\n---\nB').frontmatter)
+      .toEqual({ subject: 'S' });
+    // A lone quote is malformed, not blank: it is kept so the action rejects it.
+    expect(parseFrontmatter('---\nfont_size: "\nfont_family: \'\n---\nB').frontmatter)
+      .toEqual({ font_size: '"', font_family: "'" });
   });
 });
 

@@ -147,8 +147,9 @@ variables. A family is a comma-separated list of font names; a size is 6–96 in
 with no size set, restores the previous output. The font goes on the wrapper div and on each table
 cell, covers only the content written in the call (never a quoted thread), and
 is never applied to `html` or `text` bodies. Unusable values are refused with
-`INVALID_FONT`. A body with more than about 1,500 table cells keeps the font on
-the wrapper only and returns a `FONT_TABLE_CELLS_UNSTYLED` warning.
+`INVALID_FONT`. A body with more than about 750 table cells, or one at the size
+limit, keeps the font on the wrapper only and returns a
+`FONT_TABLE_CELLS_UNSTYLED` warning.
 
 For `update_draft`, changing `body` or `body_file` requires
 `replace_body: true` and is allowed only for non-reply drafts. Reply draft

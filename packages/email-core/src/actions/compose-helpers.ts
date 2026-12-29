@@ -196,8 +196,10 @@ export const FontFamilySchema = z.string()
     + 'anything else is rejected with INVALID_FONT. Omit it to use the operator\'s default '
     + '(AGENT_EMAIL_DEFAULT_FONT_FAMILY), or the built-in "Aptos, Calibri, Arial, sans-serif" when none is set. '
     + 'Pass "none" to add no font family (a font_size set here or by the operator still applies). The font is '
-    + 'set on the body\'s wrapper div and on each table cell, and covers only the content written in this call, '
-    + "never a quoted thread. Not applied when format is 'html' (the HTML keeps the fonts its author set) or "
+    + 'set on the body\'s wrapper div and repeated on each table cell, and covers only the content written in '
+    + 'this call, never a quoted thread. A body with very many table cells, or one at the email size limit, '
+    + 'gets less styling instead of being cut, and the response says so in warnings (FONT_TABLE_CELLS_UNSTYLED, '
+    + "FONT_NOT_APPLIED). Not applied when format is 'html' (the HTML keeps the fonts its author set) or "
     + "'text', though an unusable value is still rejected.",
   );
 
@@ -240,19 +242,30 @@ export function collectWarnings(...candidates: Array<ActionWarning | undefined>)
 }
 
 /**
- * Warn when a markdown body's font could not be repeated on its table cells:
- * the body has so many cells that doing so would have added more than the
- * per-body budget and risked pushing it over the email size limit. The body is
- * stored or sent complete, with the font on its wrapper only.
+ * Warn when a markdown body went out with less font styling than was asked
+ * for, because the full styling would have cost too many bytes. The body is
+ * always stored or sent as written; only the styling is reduced.
+ *
+ * - `FONT_TABLE_CELLS_UNSTYLED`: the font is on the wrapper but not repeated
+ *   on the table cells.
+ * - `FONT_NOT_APPLIED`: the body is so close to the email size limit that no
+ *   font was added at all.
  */
-export function tableCellFontWarning(rendered: RenderedBody): ActionWarning | undefined {
+export function fontOmissionWarning(rendered: RenderedBody): ActionWarning | undefined {
+  if (rendered.fontOmitted === true) {
+    return {
+      code: 'FONT_NOT_APPLIED',
+      message: 'No font was added: this body is within a few hundred bytes of the email size limit, and the font '
+        + 'would have pushed it over. The body is unchanged. Shorten it to have the font applied.',
+    };
+  }
   if (rendered.tableCellFontOmitted !== true) return undefined;
   return {
     code: 'FONT_TABLE_CELLS_UNSTYLED',
-    message: 'The font was set on the body but not repeated on each table cell, because this body has so many '
-      + `cells that it would have added more than ${TABLE_CELL_FONT_BUDGET / 1024} KB. Most mail clients still `
-      + 'show the table in the body font; classic Outlook for Windows may show table text in its own default '
-      + 'font. Split the table or shorten font_family to keep the font on the cells.',
+    message: 'The font was set on the body but not repeated on each table cell, because that would have added more '
+      + `than ${TABLE_CELL_FONT_BUDGET / 1024} KB or pushed the body over the email size limit. Most mail clients `
+      + 'still show the table in the body font; classic Outlook for Windows may show table text in its own '
+      + 'default font. Split or shorten the table to keep the font on the cells.',
   };
 }
 

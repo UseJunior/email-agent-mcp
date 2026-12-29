@@ -57,7 +57,7 @@ The `send_email`, `create_draft`, `update_draft`, and `reply_to_email` actions S
 
 The value `none` (any letter case) SHALL turn a property off at any level. When no family and no size are in effect, the rendered output SHALL be byte-identical to the output before these parameters existed.
 
-When a body is rendered from markdown and a font is in effect, the system SHALL set `font-family` and `font-size` (those in effect) on the body's wrapper `<div>` — the same div that carries `color: #000000;` when `force_black` is on, otherwise a div of its own — and SHALL repeat them in a `style` attribute on every `<th>` and `<td>` the markdown renders, because classic Outlook for Windows can drop an inherited font inside a table. Lists and paragraphs, including those produced by `list_style: "outlook"`, SHALL keep the markup they have without a font. When repeating the font on a body's table cells would add more than 128 KB to it, the system SHALL leave the cells unstyled, keep the font on the wrapper, store or send the body complete, and include a warning with code `FONT_TABLE_CELLS_UNSTYLED` in the response's `warnings` array, so that a table-heavy body is not pushed over the email size limit by the font. The font SHALL NOT be applied when `format` is `"html"` or `"text"`, whatever the parameters or defaults say. A font SHALL cover only the content authored in the call: quoted thread history and forwarded content SHALL be left as the provider assembled them.
+When a body is rendered from markdown and a font is in effect, the system SHALL set `font-family` and `font-size` (those in effect) on the body's wrapper `<div>` — the same div that carries `color: #000000;` when `force_black` is on, otherwise a div of its own — and SHALL repeat them in a `style` attribute on every `<th>` and `<td>` the markdown renders, because classic Outlook for Windows can drop an inherited font inside a table. Lists and paragraphs, including those produced by `list_style: "outlook"`, SHALL keep the markup they have without a font. The font SHALL NOT cost a body its content. When repeating the font on a body's table cells would add more than 64 KB to it, or would take the rendered HTML past the email size limit (3.5 MiB), the system SHALL leave the cells unstyled, keep the font on the wrapper, and include a warning with code `FONT_TABLE_CELLS_UNSTYLED` in the response's `warnings` array. When the wrapper's font alone would take an otherwise fitting body past the limit, the system SHALL add no font, store or send the HTML it would produce with the font off, and include a warning with code `FONT_NOT_APPLIED`. In both cases the authored body SHALL be stored or sent complete. For `reply_to_email`, where a provider adds the quoted thread after rendering, the font SHALL add at most 64 KB plus the wrapper's declarations to the authored content. The font SHALL NOT be applied when `format` is `"html"` or `"text"`, whatever the parameters or defaults say. A font SHALL cover only the content authored in the call: quoted thread history and forwarded content SHALL be left as the provider assembled them.
 
 Font values SHALL be validated as specified in `content-engine` (Font Value Validation) before any provider call. An unusable `font_family` or `font_size` on a call or in frontmatter SHALL fail the action with error code `INVALID_FONT` and SHALL NOT store or send anything; this check SHALL run whatever the `format`, including `"html"` and `"text"` where the font is not applied. An unusable operator default SHALL be reported on stderr at server start and ignored, so the built-in default applies. `update_draft` SHALL apply the font only when the call replaces the body; a call that does not replace the body SHALL leave the stored body unchanged.
 
@@ -121,12 +121,19 @@ Font values SHALL be validated as specified in `content-engine` (Font Value Vali
 - **THEN** the action fails with `INVALID_FONT` naming the field
 - **AND** nothing is sent
 - **AND** `create_draft` with `format: "html"` or `format: "text"` and an unusable font value fails the same way
+- **AND** a body file whose `font_size` or `font_family` is a lone quote character fails the same way
 
 #### Scenario: Large tables keep their content and drop the per-cell font
 - **WHEN** `create_draft`, `update_draft`, `send_email`, or `reply_to_email` is called with a markdown table of 11,000 four-cell rows followed by a closing paragraph, and the default font
 - **THEN** the stored or sent HTML is the plain markdown rendering inside the font wrapper, complete through the closing paragraph and not truncated
 - **AND** the response includes a `FONT_TABLE_CELLS_UNSTYLED` warning
 - **AND** a small table in the same font produces no such warning
+
+#### Scenario: The font never costs a body its content
+- **WHEN** `create_draft` is called with the default font and a markdown body, containing a 100-row table, whose fully styled HTML is exactly 3.5 MiB
+- **THEN** the HTML is stored fully styled with no font warning
+- **AND** when the body is one byte longer, `create_draft`, `update_draft`, `send_email`, and `reply_to_email` each store or send the complete body with the font on the wrapper only and a `FONT_TABLE_CELLS_UNSTYLED` warning
+- **AND** when the body fits the limit only without any font, the HTML stored is byte-identical to the one stored with `font_family: "none"`, with a `FONT_NOT_APPLIED` warning
 
 #### Scenario: Every compose action accepts font parameters
 - **WHEN** `create_draft`, `update_draft`, `send_email`, or `reply_to_email` is called with a markdown body, `font_family: "Georgia, serif"` and `font_size: "11pt"`

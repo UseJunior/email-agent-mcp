@@ -37,7 +37,7 @@ import {
   ActionWarningSchema,
   outlookNestedListWarning,
   collectWarnings,
-  tableCellFontWarning,
+  fontOmissionWarning,
 } from './compose-helpers.js';
 import type { ActionWarning } from './compose-helpers.js';
 
@@ -162,7 +162,7 @@ export const createDraftAction: EmailAction<
     }
 
     // Render body: markdown → HTML by default
-    const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font });
+    const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font, maxBytes: BODY_SIZE_LIMIT });
     let outBody = rendered.body;
     let outBodyHtml = rendered.bodyHtml;
 
@@ -175,7 +175,7 @@ export const createDraftAction: EmailAction<
     body = outBody;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(outBodyHtml, format, listStyle);
-    const fontWarning = tableCellFontWarning(rendered);
+    const fontWarning = fontOmissionWarning(rendered);
 
     // Provider-created reply/forward drafts retain original content.
     if (replyTo || forwardOf) {
@@ -585,7 +585,7 @@ export const updateDraftAction: EmailAction<
     let listWarning: ActionWarning | undefined;
     let fontWarning: ActionWarning | undefined;
     if (hasBodyEdit) {
-      const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font });
+      const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font, maxBytes: BODY_SIZE_LIMIT });
       let outBody = rendered.body;
       let outBodyHtml = rendered.bodyHtml;
       if (Buffer.byteLength(outBody, 'utf-8') > BODY_SIZE_LIMIT) {
@@ -595,7 +595,7 @@ export const updateDraftAction: EmailAction<
         outBodyHtml = truncateBody(outBodyHtml);
       }
       listWarning = outlookNestedListWarning(outBodyHtml, format, listStyle);
-      fontWarning = tableCellFontWarning(rendered);
+      fontWarning = fontOmissionWarning(rendered);
       body = outBody;
       partial.body = body;
       if (outBodyHtml !== undefined) partial.bodyHtml = outBodyHtml;
