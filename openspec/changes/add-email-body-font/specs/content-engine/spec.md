@@ -2,7 +2,7 @@
 
 ### Requirement: Outbound Markdown Rendering
 
-The system SHALL provide a shared outbound body renderer in `email-core/content/body-renderer.ts` that converts an author-supplied body string into a transport-ready form consisting of a plain-text field (the raw source) and an optional rendered-HTML field. The renderer SHALL accept `format: 'markdown' | 'html' | 'text'` (default `'markdown'`) and `forceBlack: boolean` (default `true`). It SHALL also accept an optional `font` holding a font family, a font size, or both. With a `font` and `format: 'markdown'`, the renderer SHALL write the font's declarations on the wrapper `<div>` — after `color: #000000;` when `forceBlack` is on, alone when it is off — and in a `style` attribute on each table cell it renders. `font` SHALL be ignored for `'html'` and `'text'`. Without a `font`, output SHALL be byte-identical to the output before the option existed. The renderer SHALL validate the font's values itself and SHALL throw instead of writing a value that fails validation.
+The system SHALL provide a shared outbound body renderer in `email-core/content/body-renderer.ts` that converts an author-supplied body string into a transport-ready form consisting of a plain-text field (the raw source) and an optional rendered-HTML field. The renderer SHALL accept `format: 'markdown' | 'html' | 'text'` (default `'markdown'`) and `forceBlack: boolean` (default `true`). It SHALL also accept an optional `font` holding a font family, a font size, or both. With a `font` and `format: 'markdown'`, the renderer SHALL write the font's declarations on the wrapper `<div>` — after `color: #000000;` when `forceBlack` is on, alone when it is off — and in a `style` attribute on each table cell it renders. The cell SHALL be the one the configured marked renderer produces, with the `style` attribute added after the tag name; a renderer registered by an embedder through `marked.use` SHALL keep applying, and a cell whose opening tag already has a `style` SHALL be left as produced. When the cell attributes for one body would total more than 128 KB, the renderer SHALL render the cells without them, keep the font on the wrapper, and report `tableCellFontOmitted: true`. `font` SHALL be ignored for `'html'` and `'text'`. Without a `font`, output SHALL be byte-identical to the output before the option existed. The renderer SHALL validate the font's values itself and SHALL throw instead of writing a value that fails validation.
 
 #### Scenario: Markdown to HTML conversion
 - **WHEN** the renderer is called with `format: 'markdown'` (or the default) and a markdown string
@@ -23,7 +23,8 @@ The system SHALL provide a shared outbound body renderer in `email-core/content/
 
 #### Scenario: Force-black opt-out
 - **WHEN** the renderer is called with `forceBlack: false`
-- **THEN** the HTML output is NOT wrapped and the caller's styling applies directly
+- **THEN** the HTML output carries no force-black wrapper and the caller's styling applies directly
+- **AND** when no `font` is given the output has no wrapper at all
 
 #### Scenario: Raw HTML embedded in markdown is preserved
 - **WHEN** the renderer processes markdown that contains inline raw HTML (e.g. `<a href="...">`)
@@ -33,6 +34,11 @@ The system SHALL provide a shared outbound body renderer in `email-core/content/
 - **WHEN** the renderer is called with a markdown table and `font: { family: 'Georgia, serif', size: '11pt' }`
 - **THEN** the wrapper is `<div style="color: #000000; font-family: Georgia, serif; font-size: 11pt;">`
 - **AND** each `<th>` and `<td>` carries `style="font-family: Georgia, serif; font-size: 11pt;"`
+
+#### Scenario: Per-cell font stays within its size budget
+- **WHEN** the renderer is called with a `font` and a markdown table whose cell attributes would total just under, and then just over, 128 KB
+- **THEN** the first rendering styles every cell and reports nothing
+- **AND** the second is the plain markdown rendering inside the font wrapper, with `tableCellFontOmitted: true` and all content present
 
 #### Scenario: Renderer output without a font is unchanged
 - **WHEN** the renderer is called without `font`, or with an empty `font`, for a markdown body with a table
@@ -66,14 +72,15 @@ The body-file frontmatter parser SHALL recognize `format` and `force_black` keys
 
 ### Requirement: Font Value Validation
 
-The system SHALL parse every font value before it is written into a `style` attribute, and SHALL write only values it has produced itself. A font family SHALL be a comma-separated list of at most 10 font names and at most 200 characters; each name, after removing one pair of surrounding quotes, SHALL consist only of letters, digits and combining marks of any script, spaces, hyphens and underscores, and SHALL start with a letter or digit. A quote pair around the whole list SHALL be accepted and removed. Names that are plain ASCII identifiers (including generic families such as `sans-serif`) SHALL be written unquoted; every other name SHALL be written in single quotes. A font size SHALL be a number from 6 to 96 with at most two decimals, followed by `pt` or `px`; a bare number SHALL mean points. The value `none` (any letter case) SHALL mean "off" for either property. Any other value SHALL be rejected, not escaped.
+The system SHALL parse every font value before it is written into a `style` attribute, and SHALL write only values it has produced itself. A font family SHALL be a comma-separated list of at most 10 font names; each name, after removing surrounding plain spaces and one pair of surrounding quotes, SHALL be at most 64 characters, SHALL consist only of letters, digits and combining marks of any script, spaces, hyphens and underscores, and SHALL start with a letter or digit. A value longer than 1000 characters SHALL be rejected. A quote pair around the whole list SHALL be accepted and removed. Whitespace around the whole value SHALL be ignored; inside the value only plain spaces are whitespace, so a tab or line break between names SHALL cause rejection. Parsing a value the system produced SHALL return the same value. Names that are plain ASCII identifiers (including generic families such as `sans-serif`) SHALL be written unquoted; every other name SHALL be written in single quotes. A font size SHALL be a number from 6 to 96 with at most two decimals, followed by `pt` or `px`; a bare number SHALL mean points. The value `none` (any letter case) SHALL mean "off" for either property; for a family it SHALL be recognized after quote removal, when it is the only name in the list. Any other value SHALL be rejected, not escaped.
 
 #### Scenario: Font family list is normalized
 - **WHEN** the family `"Segoe UI", Times New Roman , sans-serif` is parsed
 - **THEN** the result is `'Segoe UI', 'Times New Roman', sans-serif`
+- **AND** parsing that result again returns it unchanged, as it does for a list of ten 64-character names
 
 #### Scenario: Font value cannot leave the style attribute
-- **WHEN** a family or size containing `;`, `:`, `"` inside a name, `<`, `>`, `(`, `\`, `/`, `&`, `!` or a line break is parsed
+- **WHEN** a family or size containing `;`, `:`, `"` inside a name, `<`, `>`, `(`, `\`, `/`, `&`, `!`, or a tab or line break inside the value, is parsed
 - **THEN** the value is rejected with a reason
 
 #### Scenario: Font size accepts points and pixels
@@ -82,5 +89,5 @@ The system SHALL parse every font value before it is written into a `style` attr
 - **AND** `5pt`, `97pt`, `1.5em`, `120%` and `large` are rejected
 
 #### Scenario: none turns a font property off
-- **WHEN** the family `None` or the size `NONE` is parsed
+- **WHEN** the family `None`, `"none"` or `"'none'"`, or the size `NONE`, is parsed
 - **THEN** the result is "off" and no declaration is written for that property

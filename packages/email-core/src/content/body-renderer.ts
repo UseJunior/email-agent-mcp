@@ -64,27 +64,49 @@ export interface RenderedBody {
    * otherwise they fall back to `body` as plain text.
    */
   bodyHtml?: string;
+  /**
+   * True when a font was applied to the wrapper but not repeated on the table
+   * cells, because doing so would have added more than
+   * `TABLE_CELL_FONT_BUDGET` bytes. Absent otherwise.
+   */
+  tableCellFontOmitted?: boolean;
 }
 
 /**
- * marked's renderer with the font repeated on each table cell. Classic
+ * The most bytes the per-cell font may add to one body. Repeating the font on
+ * every table cell multiplies the size of a table-heavy body several times
+ * over; past this, a body that used to fit could be cut at the email size
+ * limit. Beyond the budget the cells are left as marked renders them and only
+ * the wrapper carries the font.
+ */
+export const TABLE_CELL_FONT_BUDGET = 128 * 1024;
+
+/**
+ * A renderer for one call that repeats the font on each table cell. Classic
  * Outlook for Windows renders with Word, which can reset inherited font
  * properties inside a table, so a wrapper-only font can leave table text in
  * Times New Roman; the usual remedy is the font inline on every cell. Lists
- * and paragraphs inherit the wrapper's font and keep marked's markup.
+ * and paragraphs inherit the wrapper's font and keep their markup.
+ *
+ * It inherits from whatever renderer marked is configured with, so an
+ * embedder's `marked.use({ renderer })` overrides still apply, and it styles
+ * the cell that renderer produces instead of rebuilding it. A cell whose
+ * opening tag is not a plain `<th>`/`<td>`, or already has a `style`, is left
+ * alone.
  */
-class FontRenderer extends Renderer {
-  constructor(private readonly css: string) {
-    super();
-  }
-
-  // Same markup as marked's own tablecell, plus the style attribute.
-  override tablecell(token: Tokens.TableCell): string {
-    const content = this.parser.parseInline(token.tokens);
-    const tag = token.header ? 'th' : 'td';
-    const align = token.align ? ` align="${token.align}"` : '';
-    return `<${tag}${align} style="${this.css}">${content}</${tag}>\n`;
-  }
+function tableCellFontRenderer(css: string, tally: { bytes: number }): Renderer {
+  const base = marked.defaults.renderer ?? new Renderer();
+  const renderer = Object.create(base) as Renderer;
+  const attribute = ` style="${css}"`;
+  const attributeBytes = Buffer.byteLength(attribute, 'utf-8');
+  renderer.tablecell = function tablecell(this: Renderer, token: Tokens.TableCell): string {
+    const cell = base.tablecell.call(this, token);
+    const tag = /^<t[hd](?=[\s>])(?![^>]*\sstyle\s*=)/i.exec(cell);
+    if (!tag) return cell;
+    tally.bytes += attributeBytes;
+    return tag[0] + attribute + cell.slice(tag[0].length);
+  };
+  return renderer;
 }
 
 /**
@@ -106,8 +128,10 @@ class FontRenderer extends Renderer {
  *
  * With `font`, a markdown body also carries that font: on the force-black div
  * when there is one (so the wrapper count does not grow), otherwise on a div of
- * its own, and on each rendered table cell. Without `font` the output is
- * exactly what it was before the option existed.
+ * its own, and on each rendered table cell — unless the cells would add more
+ * than `TABLE_CELL_FONT_BUDGET` bytes, in which case they are left unstyled
+ * and `tableCellFontOmitted` is set. Without `font` the output is exactly what
+ * it was before the option existed.
  */
 export function renderEmailBody(raw: string, opts: RenderOptions = {}): RenderedBody {
   const format: BodyFormat = opts.format ?? 'markdown';
@@ -120,20 +144,28 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
   // author wrote it.
   const fontCss = format === 'markdown' ? fontDeclarations(opts.font) : '';
 
-  let html: string;
-  if (format === 'html') {
-    html = raw;
-  } else {
-    // A fresh renderer per call: the parser attaches itself to the one it is given.
-    const markedOptions: MarkedOptions = {
-      breaks: true,
-      gfm: true,
-      ...(fontCss !== '' ? { renderer: new FontRenderer(fontCss) } : {}),
-    };
-    html = opts.listStyle === 'outlook'
+  const renderMarkdown = (renderer?: Renderer): string => {
+    const markedOptions: MarkedOptions = { breaks: true, gfm: true, ...(renderer ? { renderer } : {}) };
+    return opts.listStyle === 'outlook'
       ? renderMarkdownOutlookLists(raw, markedOptions)
       // marked.parse is sync when async:false is passed; cast for TS.
       : marked.parse(raw, { ...markedOptions, async: false }) as string;
+  };
+
+  let html: string;
+  let tableCellFontOmitted = false;
+  if (format === 'html') {
+    html = raw;
+  } else if (fontCss === '') {
+    html = renderMarkdown();
+  } else {
+    // A fresh renderer per call: the parser attaches itself to the one it is given.
+    const tally = { bytes: 0 };
+    html = renderMarkdown(tableCellFontRenderer(fontCss, tally));
+    if (tally.bytes > TABLE_CELL_FONT_BUDGET) {
+      html = renderMarkdown();
+      tableCellFontOmitted = true;
+    }
   }
 
   const wrapperCss = [opts.forceBlack !== false ? 'color: #000000;' : '', fontCss].filter(Boolean).join(' ');
@@ -141,5 +173,5 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
     html = `<div style="${wrapperCss}">${html}</div>`;
   }
 
-  return { body: raw, bodyHtml: html };
+  return { body: raw, bodyHtml: html, ...(tableCellFontOmitted ? { tableCellFontOmitted } : {}) };
 }

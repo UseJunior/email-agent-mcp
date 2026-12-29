@@ -321,22 +321,27 @@ Set the default once in the MCP server's environment:
 
 | Value | Accepted |
 |-------|----------|
-| family | A comma-separated list of font names with fallbacks, at most 10. Names may use letters, digits, spaces, hyphens and underscores, and may be quoted (`"Segoe UI", Arial`). |
+| family | A comma-separated list of font names with fallbacks, at most 10. Names may use letters, digits, spaces, hyphens and underscores, up to 64 characters each, and may be quoted (`"Segoe UI", Arial`). |
 | size | A number from 6 to 96 in `pt` or `px` (`11pt`, `14px`); a bare number means points. |
 | `none` | Turns that property off, at any of the four levels. |
 
 To get the output from before this option existed, set
 `AGENT_EMAIL_DEFAULT_FONT_FAMILY=none` (or pass `font_family: "none"` on one
-call). With the family off and no size set anywhere, no font styling is added.
+call) and set no size. With the family off and no size set anywhere, no font
+styling is added; a size set at any level still applies on its own.
 
 The font is written on the wrapper div — the same one that carries
 `color: #000000;`, so there is still one wrapper — and repeated on every table
 cell, because classic Outlook for Windows (which renders with Word) can drop an
 inherited font inside a table.
 Lists and paragraphs inherit it, including the `list_style: "outlook"` shapes.
+A body with so many table cells that the per-cell font would add more than
+128 KB (about 1,500 cells) keeps the font on the wrapper only, and the response
+carries a `FONT_TABLE_CELLS_UNSTYLED` warning; the body itself is complete.
 It covers only the content written in the call: a quoted thread or forwarded
 message keeps its own formatting. `html` and `text` bodies never get a font —
-HTML keeps the fonts its author set. On `update_draft` the font applies when
+HTML keeps the fonts its author set — though an unusable value is still
+refused there. On `update_draft` the font applies when
 the call replaces the body; a recipients-only update does not re-render the
 stored body.
 
@@ -443,7 +448,7 @@ the raw HTML is returned untouched.
 **Writing it back.** Pass `format: "html"` **and `force_black: false`**:
 
 ```json
-{ "draft_id": "AAMkAD...", "body": "<edited html>", "format": "html", "force_black": false }
+{ "draft_id": "AAMkAD...", "body": "<edited html>", "format": "html", "force_black": false, "replace_body": true }
 ```
 
 `force_black` defaults to `true`, which wraps whatever HTML you send in a

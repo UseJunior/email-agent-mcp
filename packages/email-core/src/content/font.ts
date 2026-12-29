@@ -25,7 +25,11 @@ export const BUILT_IN_FONT_SIZE = '12pt';
 /** The value that turns a font property off, at any level. */
 export const FONT_OFF = 'none';
 
-const MAX_FAMILY_LENGTH = 200;
+// Bounds on a family list. The canonical form of any accepted list is at most
+// MAX_FAMILIES * (MAX_FAMILY_NAME_LENGTH + 2 quotes) + separators, well under
+// MAX_FAMILY_INPUT_LENGTH, so a normalized value always normalizes to itself.
+const MAX_FAMILY_INPUT_LENGTH = 1000;
+const MAX_FAMILY_NAME_LENGTH = 64;
 const MAX_FAMILIES = 10;
 const MIN_FONT_SIZE = 6;
 const MAX_FONT_SIZE = 96;
@@ -58,6 +62,11 @@ export interface FontDefaults {
   size?: string | null;
 }
 
+/** `value` without leading and trailing plain spaces. Other whitespace is left for the grammar to reject. */
+function spaces(value: string): string {
+  return value.replace(/^ +| +$/g, '');
+}
+
 /** A parsed font value: a CSS value, `null` for "off", or why it was rejected. */
 export type FontValueResult =
   | { ok: true; value: string | null }
@@ -68,43 +77,49 @@ export type FontValueResult =
  * CSS written to the `style` attribute. `none` (any case) turns the family off.
  */
 export function normalizeFontFamily(raw: string): FontValueResult {
-  let trimmed = raw.trim();
+  // Whitespace around the whole value is tolerated; inside it, only plain
+  // spaces are (see `spaces`), so a line break or tab is never dropped silently.
+  let value = raw.trim();
+  if (value.length > MAX_FAMILY_INPUT_LENGTH) {
+    return { ok: false, reason: `font family is longer than ${MAX_FAMILY_INPUT_LENGTH} characters` };
+  }
   // A quote pair around the whole list (`"Georgia, serif"`, the YAML habit) is
   // dropped; quotes around individual names are handled per name below.
-  const outer = trimmed[0];
-  if (trimmed.length >= 2 && (outer === '"' || outer === "'") && trimmed.endsWith(outer)
-    && !trimmed.slice(1, -1).includes(outer)) {
-    trimmed = trimmed.slice(1, -1).trim();
+  const outer = value[0];
+  if (value.length >= 2 && (outer === '"' || outer === "'") && value.endsWith(outer)
+    && !value.slice(1, -1).includes(outer)) {
+    value = spaces(value.slice(1, -1));
   }
-  if (trimmed === '') return { ok: false, reason: 'font family is empty' };
-  if (trimmed.toLowerCase() === FONT_OFF) return { ok: true, value: null };
-  if (trimmed.length > MAX_FAMILY_LENGTH) {
-    return { ok: false, reason: `font family is longer than ${MAX_FAMILY_LENGTH} characters` };
-  }
+  if (value === '') return { ok: false, reason: 'font family is empty' };
 
-  const parts = trimmed.split(',');
+  const parts = value.split(',');
   if (parts.length > MAX_FAMILIES) {
     return { ok: false, reason: `font family lists more than ${MAX_FAMILIES} fonts` };
   }
 
   const names: string[] = [];
   for (const part of parts) {
-    let name = part.trim();
+    let name = spaces(part);
     const quote = name[0];
     if (name.length >= 2 && (quote === '"' || quote === "'") && name.endsWith(quote)) {
-      name = name.slice(1, -1).trim();
+      name = spaces(name.slice(1, -1));
     }
-    if (!FAMILY_NAME.test(name)) {
+    if (!FAMILY_NAME.test(name) || name.length > MAX_FAMILY_NAME_LENGTH) {
       return {
         ok: false,
         reason: 'font family must be a comma-separated list of font names made of letters, digits, spaces, '
-          + `hyphens and underscores (for example "Georgia, Times New Roman, serif"), or "${FONT_OFF}"`,
+          + `hyphens and underscores, each at most ${MAX_FAMILY_NAME_LENGTH} characters `
+          + `(for example "Georgia, Times New Roman, serif"), or "${FONT_OFF}"`,
       };
     }
-    name = name.replace(/ {2,}/g, ' ').trimEnd();
-    names.push(BARE_IDENTIFIER.test(name) ? name : `'${name}'`);
+    names.push(name.replace(/ {2,}/g, ' '));
   }
-  return { ok: true, value: names.join(', ') };
+
+  // The off value is recognized after every permitted quote has been removed,
+  // so `none`, `"none"` and `"'none'"` all mean the same thing.
+  if (names.length === 1 && names[0]!.toLowerCase() === FONT_OFF) return { ok: true, value: null };
+
+  return { ok: true, value: names.map(name => (BARE_IDENTIFIER.test(name) ? name : `'${name}'`)).join(', ') };
 }
 
 /**

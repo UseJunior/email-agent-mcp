@@ -143,11 +143,12 @@ per call with `font_family` / `font_size` (or the same keys in body-file
 frontmatter, which win), or once for the server with the
 `AGENT_EMAIL_DEFAULT_FONT_FAMILY` / `AGENT_EMAIL_DEFAULT_FONT_SIZE` environment
 variables. A family is a comma-separated list of font names; a size is 6–96 in
-`pt` or `px`. `none` turns a property off — `AGENT_EMAIL_DEFAULT_FONT_FAMILY=none`
-restores the previous output. The font goes on the wrapper div and on each table
+`pt` or `px`. `none` turns a property off — `AGENT_EMAIL_DEFAULT_FONT_FAMILY=none`,
+with no size set, restores the previous output. The font goes on the wrapper div and on each table
 cell, covers only the content written in the call (never a quoted thread), and
 is never applied to `html` or `text` bodies. Unusable values are refused with
-`INVALID_FONT`.
+`INVALID_FONT`. A body with more than about 1,500 table cells keeps the font on
+the wrapper only and returns a `FONT_TABLE_CELLS_UNSTYLED` warning.
 
 For `update_draft`, changing `body` or `body_file` requires
 `replace_body: true` and is allowed only for non-reply drafts. Reply draft

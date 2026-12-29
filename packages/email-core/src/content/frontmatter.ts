@@ -25,6 +25,15 @@ export interface FrontmatterFields {
 
 const KNOWN_KEYS = new Set(['to', 'cc', 'bcc', 'subject', 'reply_to', 'forward_of', 'draft', 'format', 'force_black', 'list_style', 'font_family', 'font_size']);
 
+/** True for an empty value, or one that is only a quote pair around blank space. */
+function isBlankScalar(value: string): boolean {
+  const quote = value[0];
+  const inner = value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
+    ? value.slice(1, -1)
+    : value;
+  return inner.trim() === '';
+}
+
 export function parseFrontmatter(
   content: string,
 ): { frontmatter?: FrontmatterFields; body: string } {
@@ -62,8 +71,10 @@ export function parseFrontmatter(
 
     // A font family keeps its quotes: the list may quote individual names
     // (`"Segoe UI", "Arial"`), which stripping the outer pair would unbalance.
+    // A blank value, quoted or not, is not a font: it must not shadow the
+    // call's own parameter.
     if (key === 'font_family') {
-      if (value !== '') fields.font_family = value;
+      if (!isBlankScalar(value)) fields.font_family = value;
       continue;
     }
 
@@ -91,7 +102,7 @@ export function parseFrontmatter(
     } else if (key === 'force_black') {
       fields.force_black = value.toLowerCase() === 'true';
     } else if (key === 'font_size') {
-      if (value !== '') fields.font_size = value;
+      if (value.trim() !== '') fields.font_size = value;
     } else if (key === 'list_style') {
       const lowered = value.toLowerCase();
       if ((LIST_STYLES as readonly string[]).includes(lowered)) {

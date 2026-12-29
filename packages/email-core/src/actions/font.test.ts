@@ -91,6 +91,19 @@ describe('email-write/Body Font', () => {
     const sent = await sendEmailAction.run(ctx, { body_file: 'note.md', font_family: 'Verdana' });
     expect(sent.success).toBe(true);
     expect(provider.getSentMessages()[0]!.bodyHtml).toBe(html);
+
+    // A blank frontmatter value, quoted or not, is not a font: the call's value stands.
+    await writeFile(join(testDir, 'blank.md'), [
+      '---',
+      'to: pat@allowed.com',
+      'subject: Blank keys',
+      'font_family: ""',
+      'font_size: "  "',
+      '---',
+      'Hello',
+    ].join('\n'));
+    expect(await draftHtml({ body_file: 'blank.md', font_family: 'Verdana', font_size: '15pt' }))
+      .toBe('<div style="color: #000000; font-family: Verdana; font-size: 15pt;"><p>Hello</p>\n</div>');
   });
 
   it('Scenario: Each font property resolves independently', async () => {
@@ -112,9 +125,11 @@ describe('email-write/Body Font', () => {
     expect(await draftHtml({ to: 'pat@allowed.com', subject: 'Off', body: TABLE_MD, font_family: 'none' }))
       .toBe(previous);
 
-    // Frontmatter.
-    await writeFile(join(testDir, 'off.md'), `---\nto: pat@allowed.com\nsubject: Off\nfont_family: none\n---\n${TABLE_MD}`);
-    expect(await draftHtml({ body_file: 'off.md' })).toBe(previous);
+    // Frontmatter, however the value is quoted.
+    for (const value of ['none', '"none"', `"'none'"`, 'NONE']) {
+      await writeFile(join(testDir, 'off.md'), `---\nto: pat@allowed.com\nsubject: Off\nfont_family: ${value}\n---\n${TABLE_MD}`);
+      expect(await draftHtml({ body_file: 'off.md' }), value).toBe(previous);
+    }
 
     // With force-black off as well there is no wrapper at all, as before.
     expect(await draftHtml({
@@ -249,10 +264,10 @@ describe('email-write/Body Font', () => {
     }))!;
 
     // Every cell carries the font itself and keeps its alignment.
-    expect(styled).toContain(`<th align="left" style="${css}">Item</th>`);
-    expect(styled).toContain(`<th align="right" style="${css}">Cost</th>`);
-    expect(styled).toContain(`<td align="left" style="${css}">Widget</td>`);
-    expect(styled).toContain(`<td align="right" style="${css}">12</td>`);
+    expect(styled).toContain(`<th style="${css}" align="left">Item</th>`);
+    expect(styled).toContain(`<th style="${css}" align="right">Cost</th>`);
+    expect(styled).toContain(`<td style="${css}" align="left">Widget</td>`);
+    expect(styled).toContain(`<td style="${css}" align="right">12</td>`);
     expect(styled.match(/<t[hd][\s>]/g)).toHaveLength(4);
     expect(styled.match(/<t[hd] [^>]*style="font-family/g)).toHaveLength(4);
 
@@ -306,6 +321,52 @@ describe('email-write/Body Font', () => {
     const replied = await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: 'Hi', font_family: 'Arial<b>' });
     expect(replied.error?.code).toBe('INVALID_FONT');
     expect(replySpy).not.toHaveBeenCalled();
+
+    // A value is checked even where the font is not applied, and a list at the
+    // length limits is refused as INVALID_FONT, never thrown.
+    const html = await createDraftAction.run(ctx, { ...base, body: '<p>Hi</p>', format: 'html', font_family: 'Arial;' });
+    expect(html.error?.code).toBe('INVALID_FONT');
+    const text = await createDraftAction.run(ctx, { ...base, format: 'text', font_size: 'huge' });
+    expect(text.error?.code).toBe('INVALID_FONT');
+    const long = await createDraftAction.run(ctx, { ...base, font_family: `${'A'.repeat(198)},B` });
+    expect(long.error?.code).toBe('INVALID_FONT');
+    expect(provider.getDrafts().size).toBe(1);
+  });
+
+  it('Scenario: Large tables keep their content and drop the per-cell font', async () => {
+    const big = `| a | b | c | d |\n| - | - | - | - |\n${'| 1 | 2 | 3 | 4 |\n'.repeat(11000)}\nEND-AUTHORED`;
+    const expected = `${BUILT_IN_WRAPPER}${plainRender(big)}</div>`;
+    const fontWarning = (result: { warnings?: Array<{ code: string }> }) =>
+      result.warnings?.filter(w => w.code === 'FONT_TABLE_CELLS_UNSTYLED') ?? [];
+
+    const created = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Big', body: big });
+    expect(created.success).toBe(true);
+    expect(fontWarning(created)).toHaveLength(1);
+    const stored = provider.getDrafts().get(created.draftId!)!.bodyHtml!;
+    // Complete, not cut at the size limit, with the font on the wrapper alone.
+    expect(stored).toBe(expected);
+    expect(stored.endsWith('<p>END-AUTHORED</p>\n</div>')).toBe(true);
+    expect(stored).not.toContain('truncated');
+
+    const small = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Small', body: TABLE_MD });
+    expect(fontWarning(small)).toHaveLength(0);
+    const updated = await updateDraftAction.run(ctx, { draft_id: small.draftId!, body: big, replace_body: true });
+    expect(fontWarning(updated)).toHaveLength(1);
+    expect(provider.getDrafts().get(small.draftId!)!.bodyHtml).toBe(expected);
+
+    const sent = await sendEmailAction.run(ctx, { to: 'pat@allowed.com', subject: 'Big', body: big });
+    expect(sent.success).toBe(true);
+    expect(fontWarning(sent)).toHaveLength(1);
+    expect(provider.getSentMessages()[0]!.bodyHtml).toBe(expected);
+
+    const replied = await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: big });
+    expect(replied.success).toBe(true);
+    expect(fontWarning(replied)).toHaveLength(1);
+    expect(provider.getSentMessages()[1]!.bodyHtml).toBe(expected);
+
+    // With the font off there is nothing to drop and nothing to warn about.
+    const off = await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'Off', body: big, font_family: 'none' });
+    expect(fontWarning(off)).toHaveLength(0);
   });
 
   it('Scenario: Every compose action accepts font parameters', async () => {

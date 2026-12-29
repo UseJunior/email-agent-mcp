@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { marked } from 'marked';
-import { renderEmailBody } from './body-renderer.js';
+import { renderEmailBody, TABLE_CELL_FONT_BUDGET } from './body-renderer.js';
 import { parseFrontmatter } from './frontmatter.js';
 
 describe('content-engine/Outbound Markdown Rendering', () => {
@@ -71,10 +71,10 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     const { bodyHtml, body } = renderEmailBody(TABLE_MD, { font: FONT });
     expect(bodyHtml).toMatch(new RegExp(`^<div style="color: #000000; ${FONT_CSS}">`));
     expect(bodyHtml).toMatch(/<\/div>$/);
-    expect(bodyHtml).toContain(`<th align="left" style="${FONT_CSS}">a</th>`);
-    expect(bodyHtml).toContain(`<th align="right" style="${FONT_CSS}">b</th>`);
-    expect(bodyHtml).toContain(`<td align="left" style="${FONT_CSS}">1</td>`);
-    expect(bodyHtml).toContain(`<td align="right" style="${FONT_CSS}">2</td>`);
+    expect(bodyHtml).toContain(`<th style="${FONT_CSS}" align="left">a</th>`);
+    expect(bodyHtml).toContain(`<th style="${FONT_CSS}" align="right">b</th>`);
+    expect(bodyHtml).toContain(`<td style="${FONT_CSS}" align="left">1</td>`);
+    expect(bodyHtml).toContain(`<td style="${FONT_CSS}" align="right">2</td>`);
     // No cell is left without the font, and the plain-text fallback is untouched.
     expect(bodyHtml).not.toMatch(/<t[hd](?=[\s>])(?![^>]*style=)[^>]*>/);
     expect(body).toBe(TABLE_MD);
@@ -129,6 +129,32 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     expect(styled).toContain('<ol start="2">');
     expect(styled).toContain(`<td style="${FONT_CSS}">1</td>`);
     expect(styled.replace(` ${FONT_CSS}"`, '"').replaceAll(` style="${FONT_CSS}"`, '')).toBe(plain);
+  });
+
+  it('Scenario: Per-cell font stays within its size budget', () => {
+    const row = '| 1 | 2 | 3 | 4 |\n';
+    const perCell = Buffer.byteLength(` style="${FONT_CSS}"`, 'utf-8');
+    const table = (rows: number): string => `| a | b | c | d |\n| - | - | - | - |\n${row.repeat(rows)}\nEND-AUTHORED`;
+    // Header row included: the largest table that fits, and the first that does not.
+    const fits = Math.floor(TABLE_CELL_FONT_BUDGET / perCell / 4) - 1;
+
+    const within = renderEmailBody(table(fits), { font: FONT });
+    expect(within.tableCellFontOmitted).toBeUndefined();
+    expect(within.bodyHtml!.match(/<t[hd] style=/g)).toHaveLength((fits + 1) * 4);
+
+    const over = renderEmailBody(table(fits + 1), { font: FONT });
+    expect(over.tableCellFontOmitted).toBe(true);
+    // The wrapper keeps the font, the cells are marked's own, nothing is lost.
+    expect(over.bodyHtml).toBe(
+      `<div style="color: #000000; ${FONT_CSS}">${marked.parse(table(fits + 1), { breaks: true, gfm: true, async: false })}</div>`,
+    );
+    expect(over.bodyHtml).toContain('<p>END-AUTHORED</p>');
+
+    // A very large table grows by the wrapper's declarations only, not per cell.
+    const huge = table(11000);
+    const plainBytes = Buffer.byteLength(renderEmailBody(huge).bodyHtml!, 'utf-8');
+    const styledBytes = Buffer.byteLength(renderEmailBody(huge, { font: FONT }).bodyHtml!, 'utf-8');
+    expect(styledBytes - plainBytes).toBe(FONT_CSS.length + 1);
   });
 
   it('does not rewrite a raw HTML table written inside markdown', () => {

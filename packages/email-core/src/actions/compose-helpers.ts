@@ -8,8 +8,8 @@ import type { EmailReader } from '../providers/provider.js';
 import { resolveBodyFile } from '../content/body-loader.js';
 import { MAX_ATTACHMENT_SIZE, resolveAttachmentFile } from '../content/attachment-loader.js';
 import type { PathSandboxInput } from '../content/safe-path.js';
-import type { BodyFormat, ListStyle } from '../content/body-renderer.js';
-import { LIST_STYLES } from '../content/body-renderer.js';
+import type { BodyFormat, ListStyle, RenderedBody } from '../content/body-renderer.js';
+import { LIST_STYLES, TABLE_CELL_FONT_BUDGET } from '../content/body-renderer.js';
 import { findNestedListReorderHazards } from '../content/outlook-list-hazards.js';
 import { resolveFont } from '../content/font.js';
 import type { ResolvedFont } from '../content/font.js';
@@ -195,9 +195,10 @@ export const FontFamilySchema = z.string()
     + '"Georgia, Times New Roman, serif". Names may use letters, digits, spaces, hyphens and underscores; '
     + 'anything else is rejected with INVALID_FONT. Omit it to use the operator\'s default '
     + '(AGENT_EMAIL_DEFAULT_FONT_FAMILY), or the built-in "Aptos, Calibri, Arial, sans-serif" when none is set. '
-    + 'Pass "none" to add no font family. The font is set on the body\'s wrapper div and on each table cell, and '
-    + "covers only the content written in this call, never a quoted thread. Ignored when format is 'html' "
-    + "(the HTML keeps the fonts its author set) or 'text'.",
+    + 'Pass "none" to add no font family (a font_size set here or by the operator still applies). The font is '
+    + 'set on the body\'s wrapper div and on each table cell, and covers only the content written in this call, '
+    + "never a quoted thread. Not applied when format is 'html' (the HTML keeps the fonts its author set) or "
+    + "'text', though an unusable value is still rejected.",
   );
 
 /** `font_size` on every compose action that renders a markdown body. */
@@ -206,7 +207,8 @@ export const FontSizeSchema = z.string()
     'Font size for a markdown body: a number from 6 to 96 in pt or px, e.g. "11pt" or "14px" (a bare number '
     + 'means points). Omit it to use the operator\'s default (AGENT_EMAIL_DEFAULT_FONT_SIZE), or the built-in '
     + '12pt when none is set. Pass "none" to add no font size. With font_family "none" and no size set anywhere, '
-    + "no font styling is added at all. Ignored when format is 'html' or 'text'.",
+    + "no font styling is added at all. Not applied when format is 'html' or 'text', though an unusable value "
+    + 'is still rejected.',
   );
 
 /**
@@ -235,6 +237,23 @@ export type ActionWarning = z.infer<typeof ActionWarningSchema>;
 export function collectWarnings(...candidates: Array<ActionWarning | undefined>): ActionWarning[] | undefined {
   const warnings = candidates.filter((w): w is ActionWarning => w !== undefined);
   return warnings.length > 0 ? warnings : undefined;
+}
+
+/**
+ * Warn when a markdown body's font could not be repeated on its table cells:
+ * the body has so many cells that doing so would have added more than the
+ * per-body budget and risked pushing it over the email size limit. The body is
+ * stored or sent complete, with the font on its wrapper only.
+ */
+export function tableCellFontWarning(rendered: RenderedBody): ActionWarning | undefined {
+  if (rendered.tableCellFontOmitted !== true) return undefined;
+  return {
+    code: 'FONT_TABLE_CELLS_UNSTYLED',
+    message: 'The font was set on the body but not repeated on each table cell, because this body has so many '
+      + `cells that it would have added more than ${TABLE_CELL_FONT_BUDGET / 1024} KB. Most mail clients still `
+      + 'show the table in the body font; classic Outlook for Windows may show table text in its own default '
+      + 'font. Split the table or shorten font_family to keep the font on the cells.',
+  };
 }
 
 const HAZARD_LIST_LIMIT = 3;

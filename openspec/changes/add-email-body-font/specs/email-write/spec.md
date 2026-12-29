@@ -53,13 +53,13 @@ The `send_email`, `create_draft`, `update_draft`, and `reply_to_email` actions S
 
 ### Requirement: Body Font
 
-The `send_email`, `create_draft`, `update_draft`, and `reply_to_email` actions SHALL accept optional `font_family` and `font_size` string parameters, and body-file frontmatter SHALL accept `font_family` and `font_size` keys that override the parameters, like `format`. The operator SHALL be able to set defaults with the `AGENT_EMAIL_DEFAULT_FONT_FAMILY` and `AGENT_EMAIL_DEFAULT_FONT_SIZE` environment variables, read once at server start. Each property SHALL resolve independently, in this order: frontmatter, call parameter, operator default, built-in default. The built-in family SHALL be `Aptos, Calibri, Arial, sans-serif`. The built-in size SHALL be `12pt` and SHALL apply only when a font family is in effect. A blank per-message value SHALL count as not given.
+The `send_email`, `create_draft`, `update_draft`, and `reply_to_email` actions SHALL accept optional `font_family` and `font_size` string parameters, and body-file frontmatter SHALL accept `font_family` and `font_size` keys that override the parameters, like `format`. The operator SHALL be able to set defaults with the `AGENT_EMAIL_DEFAULT_FONT_FAMILY` and `AGENT_EMAIL_DEFAULT_FONT_SIZE` environment variables, read once at server start. Each property SHALL resolve independently, in this order: frontmatter, call parameter, operator default, built-in default. The built-in family SHALL be `Aptos, Calibri, Arial, sans-serif`. The built-in size SHALL be `12pt` and SHALL apply only when a font family is in effect. A blank per-message value — including, in frontmatter, a quote pair around nothing but blank space — SHALL count as not given and SHALL NOT override a lower-precedence value.
 
 The value `none` (any letter case) SHALL turn a property off at any level. When no family and no size are in effect, the rendered output SHALL be byte-identical to the output before these parameters existed.
 
-When a body is rendered from markdown and a font is in effect, the system SHALL set `font-family` and `font-size` (those in effect) on the body's wrapper `<div>` — the same div that carries `color: #000000;` when `force_black` is on, otherwise a div of its own — and SHALL repeat them in a `style` attribute on every `<th>` and `<td>` the markdown renders, because classic Outlook for Windows can drop an inherited font inside a table. Lists and paragraphs, including those produced by `list_style: "outlook"`, SHALL keep the markup they have without a font. The font SHALL NOT be applied when `format` is `"html"` or `"text"`, whatever the parameters or defaults say. A font SHALL cover only the content authored in the call: quoted thread history and forwarded content SHALL be left as the provider assembled them.
+When a body is rendered from markdown and a font is in effect, the system SHALL set `font-family` and `font-size` (those in effect) on the body's wrapper `<div>` — the same div that carries `color: #000000;` when `force_black` is on, otherwise a div of its own — and SHALL repeat them in a `style` attribute on every `<th>` and `<td>` the markdown renders, because classic Outlook for Windows can drop an inherited font inside a table. Lists and paragraphs, including those produced by `list_style: "outlook"`, SHALL keep the markup they have without a font. When repeating the font on a body's table cells would add more than 128 KB to it, the system SHALL leave the cells unstyled, keep the font on the wrapper, store or send the body complete, and include a warning with code `FONT_TABLE_CELLS_UNSTYLED` in the response's `warnings` array, so that a table-heavy body is not pushed over the email size limit by the font. The font SHALL NOT be applied when `format` is `"html"` or `"text"`, whatever the parameters or defaults say. A font SHALL cover only the content authored in the call: quoted thread history and forwarded content SHALL be left as the provider assembled them.
 
-Font values SHALL be validated as specified in `content-engine` (Font Value Validation) before any provider call. An unusable `font_family` or `font_size` on a call or in frontmatter SHALL fail the action with error code `INVALID_FONT` and SHALL NOT store or send anything. An unusable operator default SHALL be reported on stderr at server start and ignored, so the built-in default applies. `update_draft` SHALL apply the font only when the call replaces the body; a call that does not replace the body SHALL leave the stored body unchanged.
+Font values SHALL be validated as specified in `content-engine` (Font Value Validation) before any provider call. An unusable `font_family` or `font_size` on a call or in frontmatter SHALL fail the action with error code `INVALID_FONT` and SHALL NOT store or send anything; this check SHALL run whatever the `format`, including `"html"` and `"text"` where the font is not applied. An unusable operator default SHALL be reported on stderr at server start and ignored, so the built-in default applies. `update_draft` SHALL apply the font only when the call replaces the body; a call that does not replace the body SHALL leave the stored body unchanged.
 
 #### Scenario: Markdown body carries the built-in default font
 - **WHEN** `create_draft` is called with a markdown body, no font parameters, and no operator default
@@ -76,13 +76,14 @@ Font values SHALL be validated as specified in `content-engine` (Font Value Vali
 #### Scenario: Frontmatter font is authoritative
 - **WHEN** a `body_file` declares `font_family: Georgia, serif` and `font_size: 11` in its frontmatter and the action call passes a different `font_family` and `font_size`
 - **THEN** the wrapper carries `font-family: Georgia, serif; font-size: 11pt;`
+- **AND** a body file whose frontmatter sets `font_family: ""` and `font_size: "  "` is rendered with the call's own `font_family` and `font_size`
 
 #### Scenario: Each font property resolves independently
 - **WHEN** the operator default sets only a size of `11pt` and the call passes only `font_family: "Georgia"`
 - **THEN** the wrapper carries `font-family: Georgia; font-size: 11pt;`
 
 #### Scenario: Turning the font off restores the previous output
-- **WHEN** a markdown body with a table is rendered once with the operator default family `none`, and once with `font_family: "none"` on the call, with no size set anywhere
+- **WHEN** a markdown body with a table is rendered once with the operator default family `none`, once with `font_family: "none"` on the call, and once with frontmatter `font_family` of `none`, `"none"` or `"'none'"`, with no size set anywhere
 - **THEN** each stored HTML is byte-identical to `<div style="color: #000000;">…</div>` around the plain markdown rendering, with no `style` on table cells
 
 #### Scenario: Font without force_black uses a single wrapper
@@ -119,6 +120,13 @@ Font values SHALL be validated as specified in `content-engine` (Font Value Vali
 - **WHEN** `send_email` is called with `font_family: "Arial; color: red"`, or `font_size: "200pt"`, or a `body_file` whose frontmatter declares `font_family: Arial"><script>`
 - **THEN** the action fails with `INVALID_FONT` naming the field
 - **AND** nothing is sent
+- **AND** `create_draft` with `format: "html"` or `format: "text"` and an unusable font value fails the same way
+
+#### Scenario: Large tables keep their content and drop the per-cell font
+- **WHEN** `create_draft`, `update_draft`, `send_email`, or `reply_to_email` is called with a markdown table of 11,000 four-cell rows followed by a closing paragraph, and the default font
+- **THEN** the stored or sent HTML is the plain markdown rendering inside the font wrapper, complete through the closing paragraph and not truncated
+- **AND** the response includes a `FONT_TABLE_CELLS_UNSTYLED` warning
+- **AND** a small table in the same font produces no such warning
 
 #### Scenario: Every compose action accepts font parameters
 - **WHEN** `create_draft`, `update_draft`, `send_email`, or `reply_to_email` is called with a markdown body, `font_family: "Georgia, serif"` and `font_size: "11pt"`

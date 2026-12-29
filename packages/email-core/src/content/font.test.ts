@@ -28,9 +28,18 @@ describe('content-engine/Font Value Validation', () => {
     expect(normalizeFontFamily('"Georgia, serif"')).toEqual({ ok: true, value: 'Georgia, serif' });
     expect(normalizeFontFamily('\'"Segoe UI", Arial\'')).toEqual({ ok: true, value: "'Segoe UI', Arial" });
 
-    // Normalizing a normalized value changes nothing.
+    // Whitespace around the whole value is dropped.
+    expect(normalizeFontFamily('  Georgia, serif\n')).toEqual({ ok: true, value: 'Georgia, serif' });
+
+    // Normalizing a normalized value changes nothing, including at the limits:
+    // ten names of the longest length, each needing quotes.
     const once = normalizeFontFamily('"Segoe UI", Times New Roman, serif');
     expect(once.ok && normalizeFontFamily(once.value!)).toEqual(once);
+    const longest = Array.from({ length: 10 }, (_, i) => `${i} ${'x'.repeat(62)}`).join(',');
+    const atLimit = normalizeFontFamily(longest);
+    expect(atLimit.ok).toBe(true);
+    expect(atLimit.ok && normalizeFontFamily(atLimit.value!)).toEqual(atLimit);
+    expect(normalizeFontFamily('A'.repeat(64)).ok).toBe(true);
   });
 
   it('Scenario: Font value cannot leave the style attribute', () => {
@@ -58,7 +67,13 @@ describe('content-engine/Font Value Validation', () => {
       '-webkit-body',
       '   ',
       '""',
-      'A'.repeat(201),
+      'A'.repeat(65),
+      `${'A'.repeat(198)},B`,
+      'A'.repeat(1001),
+      'Arial,\nserif',
+      'Arial ,\tserif',
+      'Arial,\u00a0serif',
+      '"Arial\n", serif',
       Array.from({ length: 11 }, (_, i) => `Font${i}`).join(', '),
     ];
     for (const value of hostileFamilies) {
@@ -95,8 +110,16 @@ describe('content-engine/Font Value Validation', () => {
     expect(normalizeFontFamily('None')).toEqual({ ok: true, value: null });
     expect(normalizeFontSize('NONE')).toEqual({ ok: true, value: null });
     expect(normalizeFontFamily('"none"')).toEqual({ ok: true, value: null });
+    // Recognized after every permitted quote is removed.
+    expect(normalizeFontFamily(`"'none'"`)).toEqual({ ok: true, value: null });
+    expect(normalizeFontFamily(`'"None"'`)).toEqual({ ok: true, value: null });
+    expect(normalizeFontFamily(" ' none ' ")).toEqual({ ok: true, value: null });
+    // In a list it is a font name like any other, not the off value.
+    expect(normalizeFontFamily('Arial, none')).toEqual({ ok: true, value: 'Arial, none' });
 
     expect(resolveFont({ family: 'none', size: 'none' })).toEqual({ font: {} });
+    // However it is quoted, an off family never leaves the built-in size behind.
+    expect(resolveFont({ family: `"'none'"` })).toEqual({ font: {} });
     expect(fontDeclarations({})).toBe('');
     expect(fontDeclarations(undefined)).toBe('');
   });
@@ -189,6 +212,11 @@ describe('content/font — operator defaults', () => {
     expect(warnings[0]).toContain(BUILT_IN_FONT_FAMILY);
     // The rejected value is not echoed into the log line.
     expect(warnings[0]).not.toContain('color: red');
+
+    // A family that is too long is reported, not silently replaced.
+    const long = parseFontDefaults({ [DEFAULT_FONT_FAMILY_ENV]: `${'A'.repeat(198)},B` });
+    expect(long.defaults).toEqual({});
+    expect(long.warnings).toHaveLength(1);
 
     const size = parseFontDefaults({ [DEFAULT_FONT_SIZE_ENV]: 'huge' });
     expect(size.defaults).toEqual({});

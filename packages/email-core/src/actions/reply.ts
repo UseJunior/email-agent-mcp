@@ -24,6 +24,8 @@ import {
   resolveComposeFont,
   ActionWarningSchema,
   outlookNestedListWarning,
+  tableCellFontWarning,
+  collectWarnings,
 } from './compose-helpers.js';
 
 const ReplyToEmailInput = z.object({
@@ -185,7 +187,8 @@ export const replyToEmailAction: EmailAction<
     const bodyHtml = rendered.bodyHtml;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(bodyHtml, input.format, input.list_style);
-    const warnings = listWarning ? { warnings: [listWarning] } : {};
+    const bodyWarnings = collectWarnings(listWarning, tableCellFontWarning(rendered));
+    const warnings = bodyWarnings ? { warnings: bodyWarnings } : {};
 
     // Draft branch — create reply draft, bypass allowlist
     if (input.draft) {

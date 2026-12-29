@@ -12,7 +12,8 @@
 ## 3. Rendering
 
 - [x] Put the font on the wrapper div (shared with force-black when both are on) for markdown bodies only
-- [x] Repeat the font on each rendered table cell
+- [x] Repeat the font on each rendered table cell, keeping embedder `marked.use` renderer overrides
+- [x] Leave cells unstyled and warn (`FONT_TABLE_CELLS_UNSTYLED`) when the per-cell font would add more than 128 KB
 - [x] Leave `html` and `text` bodies, and rendering without a font, byte-identical
 
 ## 4. Actions

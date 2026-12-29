@@ -37,6 +37,7 @@ import {
   ActionWarningSchema,
   outlookNestedListWarning,
   collectWarnings,
+  tableCellFontWarning,
 } from './compose-helpers.js';
 import type { ActionWarning } from './compose-helpers.js';
 
@@ -174,6 +175,7 @@ export const createDraftAction: EmailAction<
     body = outBody;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(outBodyHtml, format, listStyle);
+    const fontWarning = tableCellFontWarning(rendered);
 
     // Provider-created reply/forward drafts retain original content.
     if (replyTo || forwardOf) {
@@ -206,7 +208,7 @@ export const createDraftAction: EmailAction<
             authoredOnly: !input.include_quoted,
           })
           : {};
-        const warnings = collectWarnings(listWarning, bccVisibleWarning(previewResult.preview));
+        const warnings = collectWarnings(listWarning, fontWarning, bccVisibleWarning(previewResult.preview));
         return {
           success: result.success,
           draftId: result.draftId,
@@ -236,7 +238,7 @@ export const createDraftAction: EmailAction<
           authoredOnly: !input.include_quoted,
         })
         : {};
-      const warnings = collectWarnings(listWarning, bccVisibleWarning(previewResult.preview));
+      const warnings = collectWarnings(listWarning, fontWarning, bccVisibleWarning(previewResult.preview));
       return {
         success: result.success,
         draftId: result.draftId,
@@ -581,6 +583,7 @@ export const updateDraftAction: EmailAction<
     }
 
     let listWarning: ActionWarning | undefined;
+    let fontWarning: ActionWarning | undefined;
     if (hasBodyEdit) {
       const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font });
       let outBody = rendered.body;
@@ -592,6 +595,7 @@ export const updateDraftAction: EmailAction<
         outBodyHtml = truncateBody(outBodyHtml);
       }
       listWarning = outlookNestedListWarning(outBodyHtml, format, listStyle);
+      fontWarning = tableCellFontWarning(rendered);
       body = outBody;
       partial.body = body;
       if (outBodyHtml !== undefined) partial.bodyHtml = outBodyHtml;
@@ -609,6 +613,7 @@ export const updateDraftAction: EmailAction<
         : {};
       const warnings: ActionWarning[] = [];
       if (listWarning) warnings.push(listWarning);
+      if (fontWarning) warnings.push(fontWarning);
       if (result.success && subject !== undefined && isReplyDraft) {
         warnings.push({
           code: 'REPLY_SUBJECT_THREADING_WARNING',
