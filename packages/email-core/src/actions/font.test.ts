@@ -13,6 +13,7 @@ import { parseFontDefaults, DEFAULT_FONT_FAMILY_ENV, DEFAULT_FONT_SIZE_ENV } fro
 import { TABLE_CELL_FONT_BUDGET } from '../content/body-renderer.js';
 import { BODY_SIZE_LIMIT } from '../content/body-loader.js';
 import type { ActionContext } from './registry.js';
+import type { ReplyOptions } from '../types.js';
 
 const PARENT_ID = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const BUILT_IN_WRAPPER = '<div style="color: #000000; font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;">';
@@ -440,21 +441,22 @@ describe('email-write/Body Font', () => {
 
     // A provider that adds a quoted thread reports which rendering it stored.
     let used: number | undefined;
-    const seen: Array<{ bodyHtml?: string; bodyHtmlFallbacks?: string[] }> = [];
+    const blackOpen = '<div style="color: #000000;">';
+    const seen: ReplyOptions[] = [];
     const report = <T extends object>(result: T): T =>
       (used === undefined ? result : { ...result, bodyHtmlFallbackUsed: used });
     const replyDraft = provider.createReplyDraft.bind(provider);
     vi.spyOn(provider, 'createReplyDraft').mockImplementation(async (id, text, opts) => {
-      seen.push({ bodyHtml: opts?.bodyHtml, bodyHtmlFallbacks: opts?.bodyHtmlFallbacks });
+      seen.push(opts ?? {});
       return report(await replyDraft(id, text, opts));
     });
     const reply = provider.replyToMessage.bind(provider);
     vi.spyOn(provider, 'replyToMessage').mockImplementation(async (id, text, opts) => {
-      seen.push({ bodyHtml: opts?.bodyHtml, bodyHtmlFallbacks: opts?.bodyHtmlFallbacks });
+      seen.push(opts ?? {});
       return report(await reply(id, text, opts));
     });
     provider.createForwardDraft = async (id, text, opts) => {
-      seen.push({ bodyHtml: opts?.bodyHtml, bodyHtmlFallbacks: opts?.bodyHtmlFallbacks });
+      seen.push(opts ?? {});
       return report({ success: true, draftId: 'forward-1' });
     };
 
@@ -474,16 +476,29 @@ describe('email-write/Body Font', () => {
         // The provider gets the styled body and, in order, what it may fall back to.
         expect(seen, `${index} ${fallback}`).toHaveLength(1);
         expect(seen[0]!.bodyHtml).toContain(`<td align="left" style="${cellCss}">1</td>`);
-        expect(seen[0]!.bodyHtmlFallbacks).toEqual([wrapperOnly, noFont]);
+        // Each rendering comes with the renderer's own wrapper tag, so the
+        // provider never has to guess which div is the wrapper.
+        expect(seen[0]!.bodyHtmlWrapperOpen).toBe(BUILT_IN_WRAPPER);
+        expect(seen[0]!.bodyHtmlFallbacks).toEqual([
+          { bodyHtml: wrapperOnly, wrapperOpen: BUILT_IN_WRAPPER },
+          { bodyHtml: noFont },
+        ]);
       }
     }
 
-    // With the font off, or for html, there is nothing to fall back to.
+    // With the font off, or for html, the provider gets exactly what it got
+    // before fonts existed: nothing to fall back to and no wrapper named.
     used = undefined;
     seen.length = 0;
     await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body, draft: true, font_family: 'none' });
     await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: '<p>Hi</p>', format: 'html', draft: true });
-    expect(seen.map(call => call.bodyHtmlFallbacks)).toEqual([undefined, undefined]);
+    await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: '<p>Hi</p>', format: 'html', force_black: false, draft: true });
+    await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: 'Hi', force_black: false, draft: true });
+    expect(seen.map(call => call.bodyHtmlFallbacks)).toEqual([undefined, undefined, undefined, [{ bodyHtml: '<p>Hi</p>\n' }]]);
+    expect(seen.map(call => call.bodyHtmlWrapperOpen)).toEqual([
+      undefined, undefined, undefined, '<div style="font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;">',
+    ]);
+    expect(seen[0]!.bodyHtml!.startsWith(blackOpen)).toBe(true);
 
     // A new message has no quoted content: no fallbacks are passed.
     const createSpy = vi.spyOn(provider, 'createDraft');

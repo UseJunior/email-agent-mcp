@@ -23,7 +23,7 @@ import {
   isDeliveryProvenUnsent,
 } from '../security/send-ledger.js';
 import type { SendClaim, SendFingerprintInput } from '../security/send-ledger.js';
-import type { EmailAddress, EmailMessage, OutboundAttachment } from '../types.js';
+import type { EmailAddress, EmailMessage, OutboundAttachment, ReplyOptions } from '../types.js';
 
 // --- Error shape used by all actions ---
 
@@ -242,14 +242,27 @@ export function collectWarnings(...candidates: Array<ActionWarning | undefined>)
 }
 
 /**
- * The less-styled renderings to hand a provider that adds a quoted thread or
- * forwarded message after rendering (`ReplyOptions.bodyHtmlFallbacks`), so the
- * font is given up before any content is. None when `sentHtml` is not the
- * rendering itself, which means it was already over the size limit and cut.
+ * What a provider that adds a quoted thread or forwarded message needs besides
+ * the rendered body (see `ReplyOptions`): the renderer's wrapper tag, so the
+ * provider can tell it from the author's markup, and the less-styled
+ * renderings to fall back on, so the font is given up before any content is.
+ * Nothing when `sentHtml` is not the rendering itself, which means it was
+ * already over the size limit and cut.
  */
-export function fontFallbackHtml(rendered: RenderedBody, sentHtml: string | undefined): string[] | undefined {
-  if (!rendered.fallbacks || rendered.fallbacks.length === 0 || sentHtml !== rendered.bodyHtml) return undefined;
-  return rendered.fallbacks.map(fallback => fallback.bodyHtml);
+export function providerMergeOptions(
+  rendered: RenderedBody,
+  sentHtml: string | undefined,
+): Pick<ReplyOptions, 'bodyHtmlWrapperOpen' | 'bodyHtmlFallbacks'> {
+  if (sentHtml === undefined || sentHtml !== rendered.bodyHtml) return {};
+  return {
+    ...(rendered.wrapperOpen !== undefined ? { bodyHtmlWrapperOpen: rendered.wrapperOpen } : {}),
+    ...(rendered.fallbacks && rendered.fallbacks.length > 0
+      ? {
+        bodyHtmlFallbacks: rendered.fallbacks.map(({ bodyHtml, wrapperOpen }) =>
+          (wrapperOpen !== undefined ? { bodyHtml, wrapperOpen } : { bodyHtml })),
+      }
+      : {}),
+  };
 }
 
 /**

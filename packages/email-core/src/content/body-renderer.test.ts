@@ -207,18 +207,27 @@ describe('content-engine/Outbound Markdown Rendering', () => {
   });
 
   it('Scenario: Renderer offers less-styled fallbacks on request', () => {
+    const blackOpen = '<div style="color: #000000;">';
+    const fontOpen = `<div style="color: #000000; ${FONT_CSS}">`;
     const noFont = renderEmailBody(TABLE_MD).bodyHtml!;
-    const wrapperOnly = noFont.replace('<div style="color: #000000;">', `<div style="color: #000000; ${FONT_CSS}">`);
+    const wrapperOnly = noFont.replace(blackOpen, fontOpen);
     const full = renderEmailBody(TABLE_MD, { font: FONT });
 
     // Not unless asked.
     expect(full.fallbacks).toBeUndefined();
+    expect(full.wrapperOpen).toBeUndefined();
 
-    // Fully styled: first without the cell styles, then without any font.
+    // Fully styled: first without the cell styles, then without any font. A
+    // rendering with a font names its wrapper tag; the one without is handed
+    // on exactly as it was before fonts existed, force-black wrapper unnamed.
     expect(renderEmailBody(TABLE_MD, { font: FONT, fallbacks: true })).toEqual({
       body: TABLE_MD,
       bodyHtml: full.bodyHtml,
-      fallbacks: [{ bodyHtml: wrapperOnly, omits: 'table-cells' }, { bodyHtml: noFont, omits: 'font' }],
+      wrapperOpen: fontOpen,
+      fallbacks: [
+        { bodyHtml: wrapperOnly, wrapperOpen: fontOpen, omits: 'table-cells' },
+        { bodyHtml: noFont, omits: 'font' },
+      ],
     });
 
     // Already without cell styles (no room, or no table): only the no-font rendering is left.
@@ -226,12 +235,15 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     expect(renderEmailBody(TABLE_MD, { font: FONT, fallbacks: true, maxBytes: limit })).toEqual({
       body: TABLE_MD,
       bodyHtml: wrapperOnly,
+      wrapperOpen: fontOpen,
       tableCellFontOmitted: true,
       fallbacks: [{ bodyHtml: noFont, omits: 'font' }],
     });
+    // With force-black off the wrapper carries the font alone.
     expect(renderEmailBody('Hi', { font: FONT, forceBlack: false, fallbacks: true })).toEqual({
       body: 'Hi',
       bodyHtml: `<div style="${FONT_CSS}"><p>Hi</p>\n</div>`,
+      wrapperOpen: `<div style="${FONT_CSS}">`,
       fallbacks: [{ bodyHtml: '<p>Hi</p>\n', omits: 'font' }],
     });
 
@@ -239,25 +251,35 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     expect(renderEmailBody(TABLE_MD, { font: FONT, fallbacks: true, maxBytes: limit - 1 }))
       .toEqual({ body: TABLE_MD, bodyHtml: noFont, fontOmitted: true });
     expect(renderEmailBody(TABLE_MD, { fallbacks: true })).toEqual({ body: TABLE_MD, bodyHtml: noFont });
-    expect(renderEmailBody('<p>x</p>', { format: 'html', font: FONT, fallbacks: true }).fallbacks).toBeUndefined();
+    expect(renderEmailBody('<p>x</p>', { format: 'html', font: FONT, fallbacks: true }))
+      .toEqual({ body: '<p>x</p>', bodyHtml: `${blackOpen}<p>x</p></div>` });
+    expect(renderEmailBody('<p>x</p>', { format: 'html', forceBlack: false, fallbacks: true }))
+      .toEqual({ body: '<p>x</p>', bodyHtml: '<p>x</p>' });
     expect(renderEmailBody('x', { format: 'text', font: FONT, fallbacks: true })).toEqual({ body: 'x' });
   });
 
   it('Scenario: A provider gives up styling before content', () => {
-    const assemble = (authored: string): string => `${authored}<hr>QUOTED`;
+    const assemble = (authored: { bodyHtml: string }): string => `${authored.bodyHtml}<hr>QUOTED`;
     const quoted = '<hr>QUOTED'.length;
+    const full = { bodyHtml: 'FULL-STYLE', wrapperOpen: '<div>' };
+    const fallbacks = [{ bodyHtml: 'LESS' }, { bodyHtml: 'NO' }];
 
     // The preferred rendering is used whenever it fits, and reported as such.
-    expect(fitBodyHtml('FULL', ['LESS', 'NONE'], assemble, 4 + quoted)).toEqual({ html: 'FULL<hr>QUOTED' });
+    expect(fitBodyHtml({ bodyHtml: 'FULL' }, fallbacks, assemble, 4 + quoted)).toEqual({ html: 'FULL<hr>QUOTED' });
     // Otherwise the first fallback that fits, by index.
-    expect(fitBodyHtml('FULL-STYLE', ['LESS', 'NO'], assemble, 4 + quoted)).toEqual({ html: 'LESS<hr>QUOTED', fallbackUsed: 0 });
-    expect(fitBodyHtml('FULL-STYLE', ['LESS', 'NO'], assemble, 3 + quoted)).toEqual({ html: 'NO<hr>QUOTED', fallbackUsed: 1 });
+    expect(fitBodyHtml(full, fallbacks, assemble, 4 + quoted)).toEqual({ html: 'LESS<hr>QUOTED', fallbackUsed: 0 });
+    expect(fitBodyHtml(full, fallbacks, assemble, 3 + quoted)).toEqual({ html: 'NO<hr>QUOTED', fallbackUsed: 1 });
     // When nothing fits, the preferred rendering, for the caller's own handling.
-    expect(fitBodyHtml('FULL-STYLE', ['LESS', 'NO'], assemble, 1 + quoted)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
+    expect(fitBodyHtml(full, fallbacks, assemble, 1 + quoted)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
     // No fallbacks: unchanged behaviour. Sizes are bytes, not characters.
-    expect(fitBodyHtml('FULL-STYLE', undefined, assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
-    expect(fitBodyHtml('FULL-STYLE', [], assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
-    expect(fitBodyHtml('ééé', ['éé', 'e'], assemble, 3 + quoted)).toEqual({ html: 'e<hr>QUOTED', fallbackUsed: 1 });
+    expect(fitBodyHtml(full, undefined, assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
+    expect(fitBodyHtml(full, [], assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
+    expect(fitBodyHtml({ bodyHtml: 'ééé' }, [{ bodyHtml: 'éé' }, { bodyHtml: 'e' }], assemble, 3 + quoted))
+      .toEqual({ html: 'e<hr>QUOTED', fallbackUsed: 1 });
+    // Each rendering reaches the assembler whole, wrapper tag included.
+    const seen: unknown[] = [];
+    fitBodyHtml(full, fallbacks, authored => { seen.push(authored); return assemble(authored); }, 3 + quoted);
+    expect(seen).toEqual([full, ...fallbacks]);
   });
 
   it('leaves text that looks like a cell slot or a styled cell exactly as written', () => {

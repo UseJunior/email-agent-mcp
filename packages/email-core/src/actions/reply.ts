@@ -26,7 +26,7 @@ import {
   ActionWarningSchema,
   outlookNestedListWarning,
   fontOmissionWarning,
-  fontFallbackHtml,
+  providerMergeOptions,
   type ActionWarning,
   collectWarnings,
 } from './compose-helpers.js';
@@ -194,7 +194,7 @@ export const replyToEmailAction: EmailAction<
     const listWarning = outlookNestedListWarning(bodyHtml, input.format, input.list_style);
     // The provider adds the quoted thread and only then knows the final size:
     // it gets the less-styled renderings to fall back on, and says if it used one.
-    const bodyHtmlFallbacks = fontFallbackHtml(rendered, bodyHtml);
+    const mergeOptions = providerMergeOptions(rendered, bodyHtml);
     const warningsFor = (result: { bodyHtmlFallbackUsed?: number }): { warnings?: ActionWarning[] } => {
       const all = collectWarnings(listWarning, fontOmissionWarning(rendered, result.bodyHtmlFallbackUsed));
       return all ? { warnings: all } : {};
@@ -216,7 +216,7 @@ export const replyToEmailAction: EmailAction<
         const draftResult = await ctx.provider.createReplyDraft(input.message_id, bodyPlain, {
           cc: parsed.cc,
           bodyHtml,
-          bodyHtmlFallbacks,
+          ...mergeOptions,
           replyAll: input.reply_all,
           attachments,
         });
@@ -288,7 +288,7 @@ export const replyToEmailAction: EmailAction<
       const result = await ctx.provider.replyToMessage(input.message_id, bodyPlain, {
         cc: parsed.cc,
         bodyHtml,
-        bodyHtmlFallbacks,
+        ...mergeOptions,
         replyAll: input.reply_all,
         attachments,
       });

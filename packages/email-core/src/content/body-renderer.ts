@@ -59,9 +59,10 @@ export interface RenderOptions {
    */
   maxBytes?: number;
   /**
-   * Also return the less-styled renderings of the same body (see
-   * `RenderedBody.fallbacks`), for a caller whose provider adds content after
-   * rendering and so decides the final size. Default false.
+   * Also return what a provider needs when it takes this body apart and adds
+   * content of its own after rendering: the renderer's wrapper tag
+   * (`RenderedBody.wrapperOpen`) and the less-styled renderings of the same
+   * body (`RenderedBody.fallbacks`). Default false.
    */
   fallbacks?: boolean;
 }
@@ -69,6 +70,8 @@ export interface RenderOptions {
 /** A rendering of the same body with less font styling than the one returned. */
 export interface FontFallback {
   bodyHtml: string;
+  /** The opening tag of the font-carrying wrapper div around this rendering, when it has one. */
+  wrapperOpen?: string;
   /** What this rendering leaves out: the per-cell font, or the font altogether. */
   omits: 'table-cells' | 'font';
 }
@@ -104,6 +107,12 @@ export interface RenderedBody {
    * Absent when there is nothing left to give up.
    */
   fallbacks?: FontFallback[];
+  /**
+   * With `fallbacks: true`: the opening tag of the wrapper div around
+   * `bodyHtml`, when that wrapper carries a font. Its close is the final
+   * `</div>`. A wrapper with the force-black color alone is not named.
+   */
+  wrapperOpen?: string;
 }
 
 /**
@@ -143,8 +152,12 @@ class TableCellSlotRenderer extends Renderer {
 
 const utf8Bytes = (text: string): number => Buffer.byteLength(text, 'utf-8');
 
+/** The wrapper div's opening tag for `css`; none when there is nothing to carry. */
+const wrapperOpen = (css: string): string => (css === '' ? '' : `<div style="${css}">`);
+
 /** `inner` in a div carrying `css`, or bare when there is nothing to carry. */
-const wrap = (inner: string, css: string): string => (css === '' ? inner : `<div style="${css}">${inner}</div>`);
+const wrap = (inner: string, css: string): string => (css === '' ? inner : `${wrapperOpen(css)}${inner}</div>`);
+
 
 /**
  * Render an email body for transport.
@@ -230,23 +243,27 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
   const withFontWrapper = plainBytes + utf8Bytes(wrap('', fontWrapperCss));
   const withoutFont = plainBytes + utf8Bytes(wrap('', blackCss));
 
+  // Only the wrapper that carries a font is named. The rendering without a
+  // font is exactly what was produced before fonts existed, and is handed on
+  // exactly as it was then, so a provider treats it exactly as it did.
+  const fontWrapper = { wrapperOpen: wrapperOpen(fontWrapperCss) };
   const noFont: FontFallback = { bodyHtml: wrap(plain, blackCss), omits: 'font' };
   if (withFontWrapper > limit && withoutFont <= limit) {
     return { body: raw, bodyHtml: noFont.bodyHtml, fontOmitted: true };
   }
 
-  const wrapperOnly: FontFallback = { bodyHtml: wrap(plain, fontWrapperCss), omits: 'table-cells' };
+  const wrapperOnly: FontFallback = { bodyHtml: wrap(plain, fontWrapperCss), ...fontWrapper, omits: 'table-cells' };
   if (cells > 0 && cellBytes <= TABLE_CELL_FONT_BUDGET && withFontWrapper + cellBytes <= limit) {
     return {
       body: raw,
       bodyHtml: wrap(slotted.replaceAll(slot, attribute), fontWrapperCss),
-      ...(opts.fallbacks ? { fallbacks: [wrapperOnly, noFont] } : {}),
+      ...(opts.fallbacks ? { fallbacks: [wrapperOnly, noFont], ...fontWrapper } : {}),
     };
   }
   return {
     body: raw,
     bodyHtml: wrapperOnly.bodyHtml,
     ...(cells > 0 ? { tableCellFontOmitted: true as const } : {}),
-    ...(opts.fallbacks ? { fallbacks: [noFont] } : {}),
+    ...(opts.fallbacks ? { fallbacks: [noFont], ...fontWrapper } : {}),
   };
 }

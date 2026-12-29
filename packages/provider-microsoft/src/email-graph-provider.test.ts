@@ -1068,7 +1068,7 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
     const run = async (
       method: 'createReplyDraft' | 'createForwardDraft' | 'replyToMessage',
       bodyHtml: string,
-      bodyHtmlFallbacks?: string[],
+      fallbacks?: string[],
       quoted = QUOTED_REPLY_BODY,
     ) => {
       const client = createMockClient({
@@ -1076,7 +1076,9 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
           .mockResolvedValue({}),
       });
       const result = await new GraphEmailProvider(client)[method]('msg-1', 'plain', {
-        bodyHtml, bodyHtmlFallbacks, to: [{ email: 'lee@example.test' }],
+        bodyHtml,
+        bodyHtmlFallbacks: fallbacks?.map(html => ({ bodyHtml: html })),
+        to: [{ email: 'lee@example.test' }],
       });
       const patch = (client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } };
       return { result, stored: patch.body.content };
@@ -1121,10 +1123,19 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
   // Issue #292: raw HTML passes through markdown, so the body renderer can wrap
   // a whole document in its own div. The div stays, around the document's body.
   it('Scenario: A full document inside the renderer wrapper keeps the wrapper', async () => {
-    const merge = async (bodyHtml: string): Promise<string> => {
+    // `wrapperOpen` is how the caller says which div is the renderer's own.
+    const merge = async (bodyHtml: string, bodyHtmlWrapperOpen?: string): Promise<string> => {
       const client = createMockClient({ post: vi.fn().mockResolvedValueOnce(quotedReplyResponse()) });
-      await new GraphEmailProvider(client).createReplyDraft('msg-1', 'plain', { bodyHtml });
+      await new GraphEmailProvider(client).createReplyDraft('msg-1', 'plain', { bodyHtml, bodyHtmlWrapperOpen });
       return ((client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } }).body.content;
+    };
+    // The authored part of a merged body: what sits between Graph's <body> tag and its divider.
+    const bodyOpen = QUOTED_REPLY_BODY.slice(0, QUOTED_REPLY_BODY.indexOf('<hr tabindex="-1"'));
+    const authoredPart = (merged: string): string => {
+      expect(merged.startsWith(bodyOpen)).toBe(true);
+      const rest = QUOTED_REPLY_BODY.slice(bodyOpen.length);
+      expect(merged.endsWith(rest)).toBe(true);
+      return merged.slice(bodyOpen.length, merged.length - rest.length);
     };
     const document = '<!DOCTYPE html>\n<HTML><HEAD><title>t</title></HEAD><BODY class="b">100 units</BODY></HTML>\n';
     // A font name whose Unicode lowercase form is longer than the name itself.
@@ -1135,43 +1146,55 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
     ];
 
     for (const wrapper of wrappers) {
-      const merged = await merge(`${wrapper}${document}</div>`);
-      const fragment = `${wrapper}100 units</div>`;
       // One document, with the authored body whole inside the wrapper and ahead of the quoted thread.
-      expect(merged.split(fragment), wrapper).toHaveLength(2);
-      expect(merged.replace(fragment, ''), wrapper).toBe(QUOTED_REPLY_BODY);
+      expect(authoredPart(await merge(`${wrapper}${document}</div>`, wrapper)), wrapper).toBe(`${wrapper}100 units</div>`);
     }
 
     // The same document with no wrapper is reduced to its body, as before.
-    expect((await merge(document)).replace('100 units', '')).toBe(QUOTED_REPLY_BODY);
+    expect(authoredPart(await merge(document))).toBe('100 units');
     // Offsets hold when a character ahead of the body lengthens under Unicode lowercasing.
     const titled = '<html><head><title>İİİ</title></head><body>100 units</body></html>';
-    expect((await merge(titled)).replace('100 units', '')).toBe(QUOTED_REPLY_BODY);
+    expect(authoredPart(await merge(titled))).toBe('100 units');
 
     // A wrapped fragment is merged as it is.
     const wrappedFragment = '<div style="color: #000000;"><p>Authored</p>\n</div>';
-    expect((await merge(wrappedFragment)).replace(wrappedFragment, '')).toBe(QUOTED_REPLY_BODY);
+    expect(authoredPart(await merge(wrappedFragment, '<div style="color: #000000;">'))).toBe(wrappedFragment);
 
     // Whatever the content, the wrapper changes nothing but the wrapper: the
-    // three renderings the size fallback chooses between merge alike.
+    // three renderings the size fallback chooses between merge alike. That
+    // includes content the reduction handles poorly, and content that itself
+    // starts with a styled div and ends with a closing one.
     const bodies = [
       document,
       '<!--a-->\n<html><body>100 units</body></html>',
       '<!DOCTYPE html>\n<!--a-->\n<html><body>100\n<table><tr><td>B</td></tr></table>\n</body></html>',
       '<p>Intro</p>\n<html><body>100 units</body></html>',
       '<p>No document here</p>\n',
+      '<div style="color:red"><html><body>100 units</body></html></div>',
+      '<div style="color:red">A</div><!-- <html> --><div>B</div>',
+      '<div style="color:red">A</div><html><body><div>B</div>',
+      '<div style="color:red">A</div><html><body>100 units</body></html><div>B</div>',
+      '<div style="color: #000000;">A</div><html><body>100 units</body></html><div>B</div>',
+      '',
     ];
     for (const body of bodies) {
-      const bare = await merge(body);
-      expect(bare.endsWith('</body></html>'), body).toBe(true);
-      const authored = bare.slice(bare.indexOf('<body') + QUOTED_REPLY_BODY.slice(QUOTED_REPLY_BODY.indexOf('<body')).indexOf('>') + 1,
-        bare.indexOf('<hr tabindex="-1"'));
-      expect(bare.replace(authored, ''), body).toBe(QUOTED_REPLY_BODY);
+      const bare = authoredPart(await merge(body));
       for (const wrapper of wrappers) {
-        const wrapped = await merge(`${wrapper}${body}</div>`);
-        expect(wrapped.replace(`${wrapper}${authored}</div>`, ''), `${wrapper} ${body}`).toBe(QUOTED_REPLY_BODY);
+        expect(authoredPart(await merge(`${wrapper}${body}</div>`, wrapper)), `${wrapper} ${body}`)
+          .toBe(`${wrapper}${bare}</div>`);
       }
     }
+
+    // A div the author wrote is content, never taken for the wrapper: with no
+    // wrapper named, these merge exactly as they did before the font existed.
+    expect(authoredPart(await merge('<div style="color:red">A</div><html><body><div>B</div>'))).toBe('<div>B</div>');
+    expect(authoredPart(await merge('<div style="color:red">A</div><!-- <html> --><div>B</div>'))).toBe(' --><div>B</div>');
+    expect(authoredPart(await merge('<div style="color: #000000;"><html><body>100 units</body></html></div>')))
+      .toBe('100 units</body></html></div>');
+    // A named wrapper that is not actually there is ignored.
+    expect(authoredPart(await merge('<p>Hi</p>', '<div style="color: #000000;">'))).toBe('<p>Hi</p>');
+    expect(authoredPart(await merge('<div style="color: #000000;">cut off', '<div style="color: #000000;">')))
+      .toBe('<div style="color: #000000;">cut off');
   });
 });
 

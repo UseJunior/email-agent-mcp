@@ -99,6 +99,13 @@ export interface OutboundAttachment {
   mimeType: string;
 }
 
+/** One rendering of an authored body, with the renderer's own wrapper identified. */
+export interface BodyHtmlRendering {
+  bodyHtml: string;
+  /** See `ReplyOptions.bodyHtmlWrapperOpen`. */
+  wrapperOpen?: string;
+}
+
 export interface SendResult {
   success: boolean;
   messageId?: string;
@@ -204,6 +211,15 @@ export interface ReplyOptions {
    */
   bodyHtml?: string;
   /**
+   * The opening tag of the outer `<div>` the body renderer put around
+   * `bodyHtml` to carry the body font; the matching close is the final
+   * `</div>`. A provider that has to take the authored HTML apart before
+   * merging it uses this to tell that wrapper from the author's own markup.
+   * Unset when the body has no font: such a body is exactly what it was before
+   * fonts existed, and is to be handled exactly as it was.
+   */
+  bodyHtmlWrapperOpen?: string;
+  /**
    * Smaller renderings of the same `bodyHtml`, most preferred first: the same
    * content with less optional styling. A provider that adds content of its
    * own (a quoted thread, a forwarded message) before applying a size limit
@@ -212,7 +228,7 @@ export interface ReplyOptions {
    * When none fits it uses `bodyHtml` and its usual oversize handling. A
    * provider that adds nothing may ignore this. See `fitBodyHtml`.
    */
-  bodyHtmlFallbacks?: string[];
+  bodyHtmlFallbacks?: BodyHtmlRendering[];
   /**
    * When false, reply only to the original sender. When true or omitted,
    * include the original thread's To/Cc recipients (reply-all). Providers

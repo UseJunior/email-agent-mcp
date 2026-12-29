@@ -38,7 +38,7 @@ import {
   outlookNestedListWarning,
   collectWarnings,
   fontOmissionWarning,
-  fontFallbackHtml,
+  providerMergeOptions,
 } from './compose-helpers.js';
 import type { ActionWarning } from './compose-helpers.js';
 
@@ -205,7 +205,7 @@ export const createDraftAction: EmailAction<
           bodyHtml: outBodyHtml,
           // The provider adds the quoted or forwarded content and only then
           // knows the final size: it falls back to less font before less content.
-          bodyHtmlFallbacks: fontFallbackHtml(rendered, outBodyHtml),
+          ...providerMergeOptions(rendered, outBodyHtml),
           attachments: attachments.length > 0 ? attachments : undefined,
           replyAll: input.reply_all,
         });

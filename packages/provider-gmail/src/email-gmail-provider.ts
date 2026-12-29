@@ -417,7 +417,7 @@ export class GmailEmailProvider {
       // The size is only known with the forwarded message added: a less-styled
       // rendering of the same body is used when the preferred one would not fit.
       const fitted = opts?.bodyHtml !== undefined
-        ? fitBodyHtml(opts.bodyHtml, opts.bodyHtmlFallbacks, authored => `${authored}${forwardedHtml}`, BODY_SIZE_LIMIT)
+        ? fitBodyHtml({ bodyHtml: opts.bodyHtml }, opts.bodyHtmlFallbacks, authored => `${authored.bodyHtml}${forwardedHtml}`, BODY_SIZE_LIMIT)
         : undefined;
       const raw = buildRawMessage({ from: opts?.from, to: opts?.to ?? [], cc: opts?.cc, bcc: opts?.bcc,
         subject: opts?.subject ?? (/^(fw|fwd):/i.test(original.subject) ? original.subject : `FW: ${original.subject}`),

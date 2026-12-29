@@ -1471,9 +1471,9 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
       // (see ReplyOptions.bodyHtmlFallbacks), so styling goes before content.
       const { html: merged, fallbackUsed: bodyHtmlFallbackUsed } = opts?.bodyHtml !== undefined
         ? fitBodyHtml(
-          opts.bodyHtml,
+          { bodyHtml: opts.bodyHtml, wrapperOpen: opts.bodyHtmlWrapperOpen },
           opts.bodyHtmlFallbacks,
-          html => mergeQuotedReplyHtml(draftContent, stripHtmlBodyWrappers(html)),
+          authored => mergeQuotedReplyHtml(draftContent, stripHtmlBodyWrappers(authored.bodyHtml, authored.wrapperOpen)),
           BODY_SIZE_LIMIT,
         )
         : { html: mergeQuotedReplyHtml(draftContent, wrapPlainTextAsHtml(body)), fallbackUsed: undefined };
@@ -2377,28 +2377,30 @@ function asciiLowerCase(text: string): string {
   return text.replace(/[A-Z]+/g, run => run.toLowerCase());
 }
 
-// The body renderer's own wrapper: one div carrying only a style attribute
-// (force-black color, font). Anchored, with no nested quantifier.
-const RENDERER_WRAPPER_OPEN = /^<div style="[^"<>]*">/;
-const RENDERER_WRAPPER_CLOSE = '</div>';
+const WRAPPER_CLOSE = '</div>';
 
 /**
  * Strip outer `<html>` / `<body>` wrappers from caller-supplied HTML so it can be
  * inserted as a fragment into Graph's auto-quoted reply document. `format: 'html'`
  * is a passthrough in body-renderer.ts, so callers may send full documents.
  *
- * The body renderer may have put the body inside a div of its own. That div is
- * set aside first and put back around the result, so the content gets exactly
- * the treatment it would get without the div. Stripping across the div instead
- * would take its opening tag with the document's and leave its closing tag
- * behind, and would make the same body merge differently with and without the
- * wrapper's styling.
+ * `wrapperOpen` is the opening tag of the div the body renderer put around the
+ * body, when the caller says there is one (`ReplyOptions.bodyHtmlWrapperOpen`).
+ * That div is set aside first and put back around the result, so the content
+ * gets exactly the treatment it would get without the div. Stripping across
+ * the div instead would take its opening tag with the document's and leave its
+ * closing tag behind. The wrapper is never guessed from the markup: a div the
+ * author wrote is content.
  */
-function stripHtmlBodyWrappers(html: string): string {
-  const open = RENDERER_WRAPPER_OPEN.exec(html);
-  if (open && html.endsWith(RENDERER_WRAPPER_CLOSE)) {
-    const inner = html.slice(open[0].length, html.length - RENDERER_WRAPPER_CLOSE.length);
-    return open[0] + stripDocumentWrappers(inner) + RENDERER_WRAPPER_CLOSE;
+function stripHtmlBodyWrappers(html: string, wrapperOpen?: string): string {
+  if (
+    wrapperOpen
+    && html.length >= wrapperOpen.length + WRAPPER_CLOSE.length
+    && html.startsWith(wrapperOpen)
+    && html.endsWith(WRAPPER_CLOSE)
+  ) {
+    const inner = html.slice(wrapperOpen.length, html.length - WRAPPER_CLOSE.length);
+    return wrapperOpen + stripDocumentWrappers(inner) + WRAPPER_CLOSE;
   }
   return stripDocumentWrappers(html);
 }

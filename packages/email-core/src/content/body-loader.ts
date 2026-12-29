@@ -2,6 +2,7 @@
 import { open } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { parseFrontmatter, type FrontmatterFields } from './frontmatter.js';
+import type { BodyHtmlRendering } from '../types.js';
 import { assertPathInSafeDir, SAFE_READ_FLAGS, type PathSandboxInput } from './safe-path.js';
 
 export const BODY_SIZE_LIMIT = 3.5 * 1024 * 1024; // 3.5MB
@@ -92,9 +93,9 @@ export async function resolveBodyFile(
  * before any content is, and never when giving it up would not help.
  */
 export function fitBodyHtml(
-  bodyHtml: string,
-  fallbacks: readonly string[] | undefined,
-  assemble: (authoredHtml: string) => string,
+  bodyHtml: BodyHtmlRendering,
+  fallbacks: readonly BodyHtmlRendering[] | undefined,
+  assemble: (authored: BodyHtmlRendering) => string,
   maxBytes: number = BODY_SIZE_LIMIT,
 ): { html: string; fallbackUsed?: number } {
   const preferred = assemble(bodyHtml);

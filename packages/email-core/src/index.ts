@@ -29,6 +29,7 @@ export type {
   EmailError,
   ListOptions,
   ReplyOptions,
+  BodyHtmlRendering,
 } from './types.js';
 export type {
   EmailReader,
