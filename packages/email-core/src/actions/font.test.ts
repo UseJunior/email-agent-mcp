@@ -430,6 +430,67 @@ describe('email-write/Body Font', () => {
     expect(provider.getDrafts().get(off.draftId!)!.bodyHtml).toBe(bareHtml);
   });
 
+  it('Scenario: Replies and forwards let the provider drop the font before content', async () => {
+    const body = `${TABLE_MD}\n\nClosing`;
+    const cellCss = 'font-family: Aptos, Calibri, Arial, sans-serif; font-size: 12pt;';
+    const noFont = `<div style="color: #000000;">${plainRender(body)}</div>`;
+    const wrapperOnly = `${BUILT_IN_WRAPPER}${plainRender(body)}</div>`;
+    const codes = (result: { warnings?: Array<{ code: string }> }) =>
+      (result.warnings ?? []).map(w => w.code).filter(code => code.startsWith('FONT_'));
+
+    // A provider that adds a quoted thread reports which rendering it stored.
+    let used: number | undefined;
+    const seen: Array<{ bodyHtml?: string; bodyHtmlFallbacks?: string[] }> = [];
+    const report = <T extends object>(result: T): T =>
+      (used === undefined ? result : { ...result, bodyHtmlFallbackUsed: used });
+    const replyDraft = provider.createReplyDraft.bind(provider);
+    vi.spyOn(provider, 'createReplyDraft').mockImplementation(async (id, text, opts) => {
+      seen.push({ bodyHtml: opts?.bodyHtml, bodyHtmlFallbacks: opts?.bodyHtmlFallbacks });
+      return report(await replyDraft(id, text, opts));
+    });
+    const reply = provider.replyToMessage.bind(provider);
+    vi.spyOn(provider, 'replyToMessage').mockImplementation(async (id, text, opts) => {
+      seen.push({ bodyHtml: opts?.bodyHtml, bodyHtmlFallbacks: opts?.bodyHtmlFallbacks });
+      return report(await reply(id, text, opts));
+    });
+    provider.createForwardDraft = async (id, text, opts) => {
+      seen.push({ bodyHtml: opts?.bodyHtml, bodyHtmlFallbacks: opts?.bodyHtmlFallbacks });
+      return report({ success: true, draftId: 'forward-1' });
+    };
+
+    const calls = [
+      () => replyToEmailAction.run(ctx, { message_id: PARENT_ID, body, allow_duplicate: true }),
+      () => replyToEmailAction.run(ctx, { message_id: PARENT_ID, body, draft: true }),
+      () => createDraftAction.run(ctx, { reply_to: PARENT_ID, body }),
+      () => createDraftAction.run(ctx, { forward_of: PARENT_ID, to: 'pat@allowed.com', body }),
+    ];
+    for (const [index, call] of calls.entries()) {
+      for (const [fallback, expected] of [[undefined, []], [0, ['FONT_TABLE_CELLS_UNSTYLED']], [1, ['FONT_NOT_APPLIED']]] as const) {
+        used = fallback;
+        seen.length = 0;
+        const result = await call();
+        expect(result.success, `${index} ${fallback}`).toBe(true);
+        expect(codes(result), `${index} ${fallback}`).toEqual(expected);
+        // The provider gets the styled body and, in order, what it may fall back to.
+        expect(seen, `${index} ${fallback}`).toHaveLength(1);
+        expect(seen[0]!.bodyHtml).toContain(`<td align="left" style="${cellCss}">1</td>`);
+        expect(seen[0]!.bodyHtmlFallbacks).toEqual([wrapperOnly, noFont]);
+      }
+    }
+
+    // With the font off, or for html, there is nothing to fall back to.
+    used = undefined;
+    seen.length = 0;
+    await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body, draft: true, font_family: 'none' });
+    await replyToEmailAction.run(ctx, { message_id: PARENT_ID, body: '<p>Hi</p>', format: 'html', draft: true });
+    expect(seen.map(call => call.bodyHtmlFallbacks)).toEqual([undefined, undefined]);
+
+    // A new message has no quoted content: no fallbacks are passed.
+    const createSpy = vi.spyOn(provider, 'createDraft');
+    await createDraftAction.run(ctx, { to: 'pat@allowed.com', subject: 'New', body });
+    expect(createSpy.mock.calls[0]![0]).not.toHaveProperty('bodyHtmlFallbacks');
+  });
+
   it('Scenario: Every compose action accepts font parameters', async () => {
     const font = { font_family: 'Georgia, "Times New Roman", serif', font_size: '11pt' };
     const expected = '<div style="color: #000000; font-family: Georgia, \'Times New Roman\', serif; font-size: 11pt;"><p>Hello</p>\n</div>';

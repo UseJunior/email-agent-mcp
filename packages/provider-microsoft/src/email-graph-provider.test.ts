@@ -1047,6 +1047,76 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
       expect(merged.replace(fragment, ''), method).toBe(QUOTED_REPLY_BODY);
     }
   });
+
+  // Issue #292: the body's size is only known once Graph's quoted content is
+  // merged in. Optional styling goes before content does: a less-styled
+  // rendering is stored when the preferred one would be cut at the size limit.
+  it('Scenario: Provider stores a less-styled rendering when the preferred one does not fit', async () => {
+    const LIMIT = 3.5 * 1024 * 1024;
+    const bytes = (text: string): number => Buffer.byteLength(text, 'utf-8');
+    const CUT = 'truncated because it exceeded email size limits';
+    // Three renderings of one authored body: full styling, less, none.
+    const rendering = (styleBytes: number, fill: number): string =>
+      `<div data-style="${'s'.repeat(styleBytes)}"><p>${'x'.repeat(fill)}TAIL</p></div>`;
+    const overhead = bytes(QUOTED_REPLY_BODY) + bytes(rendering(0, 0));
+    // The unstyled rendering fills the limit exactly once merged.
+    const fill = LIMIT - overhead;
+    const full = rendering(4000, fill);
+    const less = rendering(60, fill);
+    const none = rendering(0, fill);
+
+    const run = async (
+      method: 'createReplyDraft' | 'createForwardDraft' | 'replyToMessage',
+      bodyHtml: string,
+      bodyHtmlFallbacks?: string[],
+      quoted = QUOTED_REPLY_BODY,
+    ) => {
+      const client = createMockClient({
+        post: vi.fn().mockResolvedValueOnce(quotedReplyResponse({ body: { contentType: 'html', content: quoted } }))
+          .mockResolvedValue({}),
+      });
+      const result = await new GraphEmailProvider(client)[method]('msg-1', 'plain', {
+        bodyHtml, bodyHtmlFallbacks, to: [{ email: 'lee@example.test' }],
+      });
+      const patch = (client.patch as ReturnType<typeof vi.fn>).mock.calls[0]![1] as { body: { content: string } };
+      return { result, stored: patch.body.content };
+    };
+
+    for (const method of ['createReplyDraft', 'createForwardDraft', 'replyToMessage'] as const) {
+      // Without fallbacks the oversize body is cut, as it always was.
+      const cut = await run(method, full);
+      expect(cut.result.bodyHtmlFallbackUsed, method).toBeUndefined();
+      expect(cut.stored, method).toContain(CUT);
+      expect(cut.stored, method).not.toContain('TAIL');
+
+      // With them, the first rendering that fits is stored whole and reported.
+      const fitted = await run(method, full, [less, none]);
+      expect(fitted.result, method).toMatchObject({ success: true, bodyHtmlFallbackUsed: 1 });
+      expect(bytes(fitted.stored), method).toBe(LIMIT);
+      expect(fitted.stored, method).not.toContain(CUT);
+      expect(fitted.stored.replace(none, ''), method).toBe(QUOTED_REPLY_BODY);
+
+      // One byte of room more and the middle rendering is the one that fits.
+      const lessFits = rendering(1, fill - 1);
+      const middle = await run(method, full, [lessFits, rendering(0, fill - 1)]);
+      expect(middle.result.bodyHtmlFallbackUsed, method).toBe(0);
+      expect(middle.stored.replace(lessFits, ''), method).toBe(QUOTED_REPLY_BODY);
+
+      // A body that fits as preferred is stored as preferred.
+      const small = rendering(4000, 100);
+      const preferred = await run(method, small, [rendering(60, 100), rendering(0, 100)]);
+      expect(preferred.result.bodyHtmlFallbackUsed, method).toBeUndefined();
+      expect(preferred.stored.replace(small, ''), method).toBe(QUOTED_REPLY_BODY);
+
+      // When even the unstyled rendering is too big, styling is not the
+      // problem: the preferred rendering goes through the usual handling.
+      const tooBig = [rendering(4000, fill + 1), rendering(60, fill + 1), rendering(0, fill + 1)] as const;
+      const over = await run(method, tooBig[0], [tooBig[1], tooBig[2]]);
+      expect(over.result.bodyHtmlFallbackUsed, method).toBeUndefined();
+      expect(over.stored, method).toContain(CUT);
+      expect(over.stored, method).toContain('data-style="ssss');
+    }
+  });
 });
 
 describe('provider-microsoft/Deferred Delivery via Graph Extended Property', () => {

@@ -80,6 +80,34 @@ export async function resolveBodyFile(
   return { content: textContent };
 }
 
+/**
+ * Choose the authored HTML for a provider that assembles the final body itself
+ * (authored content plus a quoted thread or forwarded message) and only then
+ * knows its size.
+ *
+ * `assemble` builds the final HTML around one authored rendering. The result is
+ * `bodyHtml` assembled when that fits `maxBytes`; otherwise the first fallback
+ * whose assembled HTML fits, with its index; otherwise `bodyHtml` assembled,
+ * for the caller's usual oversize handling. Optional styling is thus given up
+ * before any content is, and never when giving it up would not help.
+ */
+export function fitBodyHtml(
+  bodyHtml: string,
+  fallbacks: readonly string[] | undefined,
+  assemble: (authoredHtml: string) => string,
+  maxBytes: number = BODY_SIZE_LIMIT,
+): { html: string; fallbackUsed?: number } {
+  const preferred = assemble(bodyHtml);
+  if (!fallbacks || fallbacks.length === 0 || Buffer.byteLength(preferred, 'utf-8') <= maxBytes) {
+    return { html: preferred };
+  }
+  for (let index = 0; index < fallbacks.length; index++) {
+    const candidate = assemble(fallbacks[index]!);
+    if (Buffer.byteLength(candidate, 'utf-8') <= maxBytes) return { html: candidate, fallbackUsed: index };
+  }
+  return { html: preferred };
+}
+
 export function truncateBody(body: string, maxBytes: number = BODY_SIZE_LIMIT): string {
   const truncationNotice = '\n\nThis response was truncated because it exceeded email size limits.';
   const targetSize = maxBytes - Buffer.byteLength(truncationNotice, 'utf-8');

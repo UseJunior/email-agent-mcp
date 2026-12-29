@@ -16,7 +16,7 @@ import type {
   DraftReplyStatus,
   EmailError,
 } from '@usejunior/email-core';
-import { AttachmentNotFoundError, MessageNotFoundError, ProviderError, truncateBody, BODY_SIZE_LIMIT, htmlToMarkdown } from '@usejunior/email-core';
+import { AttachmentNotFoundError, MessageNotFoundError, ProviderError, truncateBody, fitBodyHtml, BODY_SIZE_LIMIT, htmlToMarkdown } from '@usejunior/email-core';
 import { getErrorStatus, gmailProviderError, isMissingOrInvalidIdError } from './errors.js';
 
 // Gmail label mapping
@@ -413,13 +413,18 @@ export class GmailEmailProvider {
       const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
       const originalText = `---------- Forwarded message ----------\nFrom: ${original.from.email}\nDate: ${original.receivedAt}\nSubject: ${original.subject}\nTo: ${original.to.map(a => a.email).join(', ')}\n\n${original.body ?? (original.bodyHtml ? htmlToMarkdown(original.bodyHtml) : '')}`;
       const originalHtml = original.bodyHtml?.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? original.bodyHtml;
-      const html = `${opts?.bodyHtml ?? `<div>${escape(body).replace(/\n/g, '<br>')}</div>`}<hr><div>${escape(originalText.split('\n\n')[0] ?? '').replace(/\n/g, '<br>')}</div>${originalHtml ?? `<pre>${escape(original.body ?? '')}</pre>`}`;
+      const forwardedHtml = `<hr><div>${escape(originalText.split('\n\n')[0] ?? '').replace(/\n/g, '<br>')}</div>${originalHtml ?? `<pre>${escape(original.body ?? '')}</pre>`}`;
+      // The size is only known with the forwarded message added: a less-styled
+      // rendering of the same body is used when the preferred one would not fit.
+      const fitted = opts?.bodyHtml !== undefined
+        ? fitBodyHtml(opts.bodyHtml, opts.bodyHtmlFallbacks, authored => `${authored}${forwardedHtml}`, BODY_SIZE_LIMIT)
+        : undefined;
       const raw = buildRawMessage({ from: opts?.from, to: opts?.to ?? [], cc: opts?.cc, bcc: opts?.bcc,
         subject: opts?.subject ?? (/^(fw|fwd):/i.test(original.subject) ? original.subject : `FW: ${original.subject}`),
-        body: truncateBody(`${body}\n\n${originalText}`, BODY_SIZE_LIMIT), bodyHtml: opts?.bodyHtml !== undefined ? truncateBody(html, BODY_SIZE_LIMIT) : undefined, attachments }, { draftOrigin: 'reply' });
+        body: truncateBody(`${body}\n\n${originalText}`, BODY_SIZE_LIMIT), bodyHtml: fitted ? truncateBody(fitted.html, BODY_SIZE_LIMIT) : undefined, attachments }, { draftOrigin: 'reply' });
       // A forward starts a fresh conversation, without In-Reply-To/References.
       const result = await this.client.createDraft(raw);
-      return { success: true, draftId: result.id };
+      return { success: true, draftId: result.id, ...(fitted?.fallbackUsed !== undefined ? { bodyHtmlFallbackUsed: fitted.fallbackUsed } : {}) };
     } catch (err) {
       return { success: false, error: { code: err instanceof ProviderError ? err.code : 'DRAFT_FAILED', message: err instanceof Error ? err.message : 'Forward draft failed', recoverable: false } };
     }

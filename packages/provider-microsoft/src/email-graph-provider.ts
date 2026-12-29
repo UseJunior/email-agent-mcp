@@ -40,6 +40,7 @@ import {
   withAuthenticatedRetry,
   validateScheduledSendAt,
   runScheduledWorkflow,
+  fitBodyHtml,
 } from '@usejunior/email-core';
 
 const BODY_SIZE_LIMIT = 3.5 * 1024 * 1024; // 3.5MB
@@ -1085,8 +1086,9 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
     // submitted for delivery, so any failure there is terminal and must NOT be
     // reported as ambiguous. Only the /send POST can leave delivery in doubt.
     let draftId: string;
+    let bodyHtmlFallbackUsed: number | undefined;
     try {
-      draftId = await this.prepareReplyDraft(messageId, body, opts);
+      ({ draftId, bodyHtmlFallbackUsed } = await this.prepareReplyDraft(messageId, body, opts));
     } catch (err) {
       if (err instanceof GraphAttachmentError) {
         const detail = err.draftId
@@ -1115,7 +1117,7 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
         }),
       };
     }
-    return { success: true, messageId: draftId };
+    return { success: true, messageId: draftId, ...(bodyHtmlFallbackUsed !== undefined ? { bodyHtmlFallbackUsed } : {}) };
   }
 
   private async validateDraftFrom(from?: EmailAddress): Promise<void> {
@@ -1354,8 +1356,8 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
 
   async createForwardDraft(messageId: string, body: string, opts?: ReplyOptions): Promise<DraftResult> {
     try {
-      const draftId = await this.prepareReplyDraft(messageId, body, opts, true);
-      return { success: true, draftId };
+      const prepared = await this.prepareReplyDraft(messageId, body, opts, true);
+      return { success: true, ...prepared };
     } catch (err) {
       if (err instanceof GraphAttachmentError) return { success: false, draftId: err.draftId, error: err.emailError };
       return { success: false, error: { code: err instanceof ProviderError ? err.code : 'DRAFT_FAILED', message: err instanceof Error ? err.message : 'Forward draft failed', recoverable: false } };
@@ -1366,8 +1368,8 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
     // Routes to createReply or createReplyAll based on opts.replyAll. Both Graph
     // endpoints preserve embedded images, CID references, and the auto-quoted thread.
     try {
-      const draftId = await this.prepareReplyDraft(messageId, body, opts);
-      return { success: true, draftId };
+      const prepared = await this.prepareReplyDraft(messageId, body, opts);
+      return { success: true, ...prepared };
     } catch (err) {
       if (err instanceof GraphAttachmentError) {
         return { success: false, draftId: err.draftId, error: err.emailError };
@@ -1430,7 +1432,7 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
     body: string,
     opts?: ReplyOptions,
     forward = false,
-  ): Promise<string> {
+  ): Promise<{ draftId: string; bodyHtmlFallbackUsed?: number }> {
     // Size preflight before creating the draft, so an oversize attachment
     // never leaves an orphan draft behind.
     const sizeError = checkGraphAttachmentLimits(opts?.attachments);
@@ -1463,10 +1465,18 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
       }
 
       const draftContent = typeof draftBody?.content === 'string' ? draftBody.content : '';
-      const callerFragment = opts?.bodyHtml !== undefined
-        ? stripHtmlBodyWrappers(opts.bodyHtml)
-        : wrapPlainTextAsHtml(body);
-      const merged = mergeQuotedReplyHtml(draftContent, callerFragment);
+      // The size is only known once Graph's quoted content is merged in. When
+      // the caller's preferred HTML would take the body past the limit, a
+      // less-styled rendering of the same content is used if that one fits
+      // (see ReplyOptions.bodyHtmlFallbacks), so styling goes before content.
+      const { html: merged, fallbackUsed: bodyHtmlFallbackUsed } = opts?.bodyHtml !== undefined
+        ? fitBodyHtml(
+          opts.bodyHtml,
+          opts.bodyHtmlFallbacks,
+          html => mergeQuotedReplyHtml(draftContent, stripHtmlBodyWrappers(html)),
+          BODY_SIZE_LIMIT,
+        )
+        : { html: mergeQuotedReplyHtml(draftContent, wrapPlainTextAsHtml(body)), fallbackUsed: undefined };
 
       const patch: Record<string, unknown> = {
         body: { contentType: 'HTML', content: truncateBody(merged) },
@@ -1550,7 +1560,7 @@ export class GraphEmailProvider implements EmailReader, EmailSender, EmailSchedu
         }
       }
 
-      return draft.id;
+      return { draftId: draft.id, ...(bodyHtmlFallbackUsed !== undefined ? { bodyHtmlFallbackUsed } : {}) };
     } catch (err) {
       if (err instanceof GraphAttachmentError) throw err;
       throw new GraphAttachmentError({

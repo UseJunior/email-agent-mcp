@@ -38,6 +38,7 @@ import {
   outlookNestedListWarning,
   collectWarnings,
   fontOmissionWarning,
+  fontFallbackHtml,
 } from './compose-helpers.js';
 import type { ActionWarning } from './compose-helpers.js';
 
@@ -162,7 +163,9 @@ export const createDraftAction: EmailAction<
     }
 
     // Render body: markdown → HTML by default
-    const rendered = renderEmailBody(body, { format, forceBlack, listStyle, font, maxBytes: BODY_SIZE_LIMIT });
+    const rendered = renderEmailBody(body, {
+      format, forceBlack, listStyle, font, maxBytes: BODY_SIZE_LIMIT, fallbacks: Boolean(replyTo || forwardOf),
+    });
     let outBody = rendered.body;
     let outBodyHtml = rendered.bodyHtml;
 
@@ -200,6 +203,9 @@ export const createDraftAction: EmailAction<
           // "moving you to bcc" on a reply-all works without restating `to`.
           bcc: parsedBcc,
           bodyHtml: outBodyHtml,
+          // The provider adds the quoted or forwarded content and only then
+          // knows the final size: it falls back to less font before less content.
+          bodyHtmlFallbacks: fontFallbackHtml(rendered, outBodyHtml),
           attachments: attachments.length > 0 ? attachments : undefined,
           replyAll: input.reply_all,
         });
@@ -208,7 +214,11 @@ export const createDraftAction: EmailAction<
             authoredOnly: !input.include_quoted,
           })
           : {};
-        const warnings = collectWarnings(listWarning, fontWarning, bccVisibleWarning(previewResult.preview));
+        const warnings = collectWarnings(
+          listWarning,
+          fontOmissionWarning(rendered, result.bodyHtmlFallbackUsed),
+          bccVisibleWarning(previewResult.preview),
+        );
         return {
           success: result.success,
           draftId: result.draftId,

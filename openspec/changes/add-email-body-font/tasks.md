@@ -15,6 +15,7 @@
 - [x] Repeat the font on each rendered table cell; leave an embedder's `marked.use` renderer in charge and put the font on the wrapper only
 - [x] Render once and leave cells unstyled (`FONT_TABLE_CELLS_UNSTYLED`) when the per-cell font would add more than 64 KB or pass the email size limit
 - [x] Add no font (`FONT_NOT_APPLIED`) when the wrapper's font alone would push a fitting body past the limit
+- [x] Pass less-styled fallbacks to providers on replies and forwards (`ReplyOptions.bodyHtmlFallbacks`, `fitBodyHtml`); Graph reply/forward merge and Gmail forward choose the first that fits and report it
 - [x] Leave `html` and `text` bodies, and rendering without a font, byte-identical
 
 ## 4. Actions

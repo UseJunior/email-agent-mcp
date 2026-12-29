@@ -336,12 +336,12 @@ cell, because classic Outlook for Windows (which renders with Word) can drop an
 inherited font inside a table.
 Lists and paragraphs inherit it, including the `list_style: "outlook"` shapes.
 The font does not cost a body its content. When the per-cell font would add
-more than 64 KB (about 750 cells) or take the body past the 3.5 MB size limit,
-the font stays on the wrapper only and the response carries a
-`FONT_TABLE_CELLS_UNSTYLED` warning. A body that fits the limit only with no
-font at all gets none, with a `FONT_NOT_APPLIED` warning. In a reply, the
-quoted thread is added afterwards, so the font can add up to 64 KB to what you
-wrote before that limit is applied.
+more than 64 KB (about 900 cells) or take the message past the 3.5 MB size
+limit, the font stays on the wrapper only and the response carries a
+`FONT_TABLE_CELLS_UNSTYLED` warning. A message that fits the limit only with no
+font at all gets none, with a `FONT_NOT_APPLIED` warning. On a reply or
+forward the same choice is made after the quoted thread is added. A message
+too big even without a font is cut as before.
 It covers only the content written in the call: a quoted thread or forwarded
 message keeps its own formatting. `html` and `text` bodies never get a font —
 HTML keeps the fonts its author set — though an unusable value is still

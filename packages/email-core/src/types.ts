@@ -103,6 +103,11 @@ export interface SendResult {
   success: boolean;
   messageId?: string;
   error?: EmailError;
+  /**
+   * Set when the provider used one of `ReplyOptions.bodyHtmlFallbacks` in
+   * place of `bodyHtml`: the index of the one it used.
+   */
+  bodyHtmlFallbackUsed?: number;
 }
 
 export interface ScheduledSendResult extends SendResult {
@@ -145,6 +150,11 @@ export interface DraftResult {
   success: boolean;
   draftId?: string;
   error?: EmailError;
+  /**
+   * Set when the provider used one of `ReplyOptions.bodyHtmlFallbacks` in
+   * place of `bodyHtml`: the index of the one it used.
+   */
+  bodyHtmlFallbackUsed?: number;
 }
 
 export interface EmailError {
@@ -193,6 +203,16 @@ export interface ReplyOptions {
    * send with plain-text content-type.
    */
   bodyHtml?: string;
+  /**
+   * Smaller renderings of the same `bodyHtml`, most preferred first: the same
+   * content with less optional styling. A provider that adds content of its
+   * own (a quoted thread, a forwarded message) before applying a size limit
+   * uses `bodyHtml` when the assembled HTML fits; otherwise the first of these
+   * whose assembled HTML fits, reporting its index as `bodyHtmlFallbackUsed`.
+   * When none fits it uses `bodyHtml` and its usual oversize handling. A
+   * provider that adds nothing may ignore this. See `fitBodyHtml`.
+   */
+  bodyHtmlFallbacks?: string[];
   /**
    * When false, reply only to the original sender. When true or omitted,
    * include the original thread's To/Cc recipients (reply-all). Providers

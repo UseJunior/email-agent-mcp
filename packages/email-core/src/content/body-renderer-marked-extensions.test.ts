@@ -60,6 +60,39 @@ describe('content/body-renderer — embedder marked extensions (issue #292)', ()
     expect(marked.defaults.renderer).toBe(configured);
   });
 
+  it('keeps its cell placeholders away from hooks and extensions that rewrite the HTML', () => {
+    const table = '| a |\n| :- |\n| 1 |\n';
+    const configurations = [
+      // Attribute quotes normalised after rendering: a placeholder would not survive this.
+      { hooks: { postprocess: (html: string) => html.replaceAll('"', "'") } },
+      {
+        extensions: [{
+          name: 'table',
+          renderer(this: { parser: { renderer: { table(token: unknown): string } } }, token: unknown) {
+            return this.parser.renderer.table(token).replaceAll('"', "'");
+          },
+        }],
+      },
+    ];
+    for (const [index, configuration] of configurations.entries()) {
+      marked.use(configuration as Parameters<typeof marked.use>[0]);
+      for (const listStyle of ['default', 'outlook'] as const) {
+        const label = `${index} ${listStyle}`;
+        const plain = renderEmailBody(table, { listStyle, forceBlack: false }).bodyHtml!;
+        // (The Outlook-list path parses without marked's hooks, as it always has.)
+        if (listStyle === 'default') expect(plain, label).toContain("<th align='left'>a</th>");
+
+        const styled = renderEmailBody(table, { listStyle, forceBlack: false, font: FONT });
+        expect(styled, label).toEqual({ body: table, bodyHtml: `<div style="${FONT_CSS}">${plain}</div>` });
+
+        // The size limit still holds: at the plain size there is no room for a font.
+        expect(renderEmailBody(table, { listStyle, forceBlack: false, font: FONT, maxBytes: Buffer.byteLength(plain, 'utf-8') }), label)
+          .toEqual({ body: table, bodyHtml: plain, fontOmitted: true });
+      }
+      marked.setOptions(marked.getDefaults());
+    }
+  });
+
   it('still styles cells when an embedder adds extensions that are not renderer overrides', () => {
     marked.use({
       walkTokens(token) {

@@ -58,6 +58,19 @@ export interface RenderOptions {
    * they are left out (see `RenderedBody`). Default: no limit.
    */
   maxBytes?: number;
+  /**
+   * Also return the less-styled renderings of the same body (see
+   * `RenderedBody.fallbacks`), for a caller whose provider adds content after
+   * rendering and so decides the final size. Default false.
+   */
+  fallbacks?: boolean;
+}
+
+/** A rendering of the same body with less font styling than the one returned. */
+export interface FontFallback {
+  bodyHtml: string;
+  /** What this rendering leaves out: the per-cell font, or the font altogether. */
+  omits: 'table-cells' | 'font';
 }
 
 export interface RenderedBody {
@@ -85,16 +98,21 @@ export interface RenderedBody {
    * The HTML is then exactly what it would be without a font. Absent otherwise.
    */
   fontOmitted?: true;
+  /**
+   * With `fallbacks: true` and a font applied: the same body with less font
+   * styling, most styled first, ending with the rendering that has no font.
+   * Absent when there is nothing left to give up.
+   */
+  fallbacks?: FontFallback[];
 }
 
 /**
  * The most bytes the per-cell font may add to one body. Repeating the font on
  * every table cell multiplies the size of a table-heavy body several times
- * over. The authored body is protected by `maxBytes`; this budget bounds what
- * the font can add to a reply or forward, where a provider appends quoted
- * content of a size the renderer cannot see before applying the same limit.
- * Past it, the cells are left as marked renders them and only the wrapper
- * carries the font.
+ * over. `maxBytes` and the fallbacks keep that from costing a body its
+ * content; this budget keeps the font from being most of what a table-heavy
+ * email weighs. Past it, the cells are left as marked renders them and only
+ * the wrapper carries the font.
  */
 export const TABLE_CELL_FONT_BUDGET = 64 * 1024;
 
@@ -180,23 +198,29 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
     return { body: raw, bodyHtml: wrap(renderMarkdown(), blackCss) };
   }
 
-  // Cells get a slot only when marked has its stock renderer. An embedder who
-  // registered renderer overrides with `marked.use` keeps that renderer
-  // untouched, cells included, and gets the font on the wrapper alone.
-  let plain: string;
-  let slotted: string | undefined;
+  // Cells get a slot only when marked is configured as it ships. A renderer,
+  // hook or extension registered with `marked.use` can produce or rewrite the
+  // HTML in ways a slot would not survive, so an embedder who has any of them
+  // keeps marked's output untouched, cells included, and gets the font on the
+  // wrapper alone.
+  const { renderer, hooks, extensions } = marked.defaults;
+  let plain: string | undefined;
+  let slotted = '';
   let slot = '';
   let cells = 0;
-  if (marked.defaults.renderer == null) {
+  if (renderer == null && hooks == null && extensions == null) {
     // Unguessable, so nothing the author wrote can be mistaken for a slot.
-    slot = ` data-font-slot="${randomUUID()}"`;
+    const id = randomUUID();
+    slot = ` data-font-slot="${id}"`;
     slotted = renderMarkdown(new TableCellSlotRenderer(slot));
     const pieces = slotted.split(slot);
-    cells = pieces.length - 1;
-    plain = pieces.join('');
-  } else {
-    plain = renderMarkdown();
+    // Every slot came back exactly as written, or none is used.
+    if (!pieces.some(piece => piece.includes(id))) {
+      cells = pieces.length - 1;
+      plain = pieces.join('');
+    }
   }
+  plain ??= renderMarkdown();
 
   const attribute = ` style="${fontCss}"`;
   const fontWrapperCss = [blackCss, fontCss].filter(Boolean).join(' ');
@@ -206,15 +230,23 @@ export function renderEmailBody(raw: string, opts: RenderOptions = {}): Rendered
   const withFontWrapper = plainBytes + utf8Bytes(wrap('', fontWrapperCss));
   const withoutFont = plainBytes + utf8Bytes(wrap('', blackCss));
 
-  if (cells > 0 && cellBytes <= TABLE_CELL_FONT_BUDGET && withFontWrapper + cellBytes <= limit) {
-    return { body: raw, bodyHtml: wrap(slotted!.replaceAll(slot, attribute), fontWrapperCss) };
-  }
+  const noFont: FontFallback = { bodyHtml: wrap(plain, blackCss), omits: 'font' };
   if (withFontWrapper > limit && withoutFont <= limit) {
-    return { body: raw, bodyHtml: wrap(plain, blackCss), fontOmitted: true };
+    return { body: raw, bodyHtml: noFont.bodyHtml, fontOmitted: true };
+  }
+
+  const wrapperOnly: FontFallback = { bodyHtml: wrap(plain, fontWrapperCss), omits: 'table-cells' };
+  if (cells > 0 && cellBytes <= TABLE_CELL_FONT_BUDGET && withFontWrapper + cellBytes <= limit) {
+    return {
+      body: raw,
+      bodyHtml: wrap(slotted.replaceAll(slot, attribute), fontWrapperCss),
+      ...(opts.fallbacks ? { fallbacks: [wrapperOnly, noFont] } : {}),
+    };
   }
   return {
     body: raw,
-    bodyHtml: wrap(plain, fontWrapperCss),
+    bodyHtml: wrapperOnly.bodyHtml,
     ...(cells > 0 ? { tableCellFontOmitted: true as const } : {}),
+    ...(opts.fallbacks ? { fallbacks: [noFont] } : {}),
   };
 }

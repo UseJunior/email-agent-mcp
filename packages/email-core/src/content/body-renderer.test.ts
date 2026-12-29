@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { marked } from 'marked';
 import { renderEmailBody, TABLE_CELL_FONT_BUDGET } from './body-renderer.js';
 import { parseFrontmatter } from './frontmatter.js';
+import { fitBodyHtml } from './body-loader.js';
 
 describe('content-engine/Outbound Markdown Rendering', () => {
   it('Scenario: Markdown to HTML conversion', () => {
@@ -203,6 +204,60 @@ describe('content-engine/Outbound Markdown Rendering', () => {
     expect(renderEmailBody(md, { maxBytes: 10 }).bodyHtml).toBe(renderEmailBody(md).bodyHtml);
     expect(renderEmailBody('<p>x</p>', { format: 'html', font: FONT, maxBytes: 1 }).bodyHtml)
       .toBe('<div style="color: #000000;"><p>x</p></div>');
+  });
+
+  it('Scenario: Renderer offers less-styled fallbacks on request', () => {
+    const noFont = renderEmailBody(TABLE_MD).bodyHtml!;
+    const wrapperOnly = noFont.replace('<div style="color: #000000;">', `<div style="color: #000000; ${FONT_CSS}">`);
+    const full = renderEmailBody(TABLE_MD, { font: FONT });
+
+    // Not unless asked.
+    expect(full.fallbacks).toBeUndefined();
+
+    // Fully styled: first without the cell styles, then without any font.
+    expect(renderEmailBody(TABLE_MD, { font: FONT, fallbacks: true })).toEqual({
+      body: TABLE_MD,
+      bodyHtml: full.bodyHtml,
+      fallbacks: [{ bodyHtml: wrapperOnly, omits: 'table-cells' }, { bodyHtml: noFont, omits: 'font' }],
+    });
+
+    // Already without cell styles (no room, or no table): only the no-font rendering is left.
+    const limit = Buffer.byteLength(wrapperOnly, 'utf-8');
+    expect(renderEmailBody(TABLE_MD, { font: FONT, fallbacks: true, maxBytes: limit })).toEqual({
+      body: TABLE_MD,
+      bodyHtml: wrapperOnly,
+      tableCellFontOmitted: true,
+      fallbacks: [{ bodyHtml: noFont, omits: 'font' }],
+    });
+    expect(renderEmailBody('Hi', { font: FONT, forceBlack: false, fallbacks: true })).toEqual({
+      body: 'Hi',
+      bodyHtml: `<div style="${FONT_CSS}"><p>Hi</p>\n</div>`,
+      fallbacks: [{ bodyHtml: '<p>Hi</p>\n', omits: 'font' }],
+    });
+
+    // Nothing to give up: no font applied, no font asked for, html, text.
+    expect(renderEmailBody(TABLE_MD, { font: FONT, fallbacks: true, maxBytes: limit - 1 }))
+      .toEqual({ body: TABLE_MD, bodyHtml: noFont, fontOmitted: true });
+    expect(renderEmailBody(TABLE_MD, { fallbacks: true })).toEqual({ body: TABLE_MD, bodyHtml: noFont });
+    expect(renderEmailBody('<p>x</p>', { format: 'html', font: FONT, fallbacks: true }).fallbacks).toBeUndefined();
+    expect(renderEmailBody('x', { format: 'text', font: FONT, fallbacks: true })).toEqual({ body: 'x' });
+  });
+
+  it('Scenario: A provider gives up styling before content', () => {
+    const assemble = (authored: string): string => `${authored}<hr>QUOTED`;
+    const quoted = '<hr>QUOTED'.length;
+
+    // The preferred rendering is used whenever it fits, and reported as such.
+    expect(fitBodyHtml('FULL', ['LESS', 'NONE'], assemble, 4 + quoted)).toEqual({ html: 'FULL<hr>QUOTED' });
+    // Otherwise the first fallback that fits, by index.
+    expect(fitBodyHtml('FULL-STYLE', ['LESS', 'NO'], assemble, 4 + quoted)).toEqual({ html: 'LESS<hr>QUOTED', fallbackUsed: 0 });
+    expect(fitBodyHtml('FULL-STYLE', ['LESS', 'NO'], assemble, 3 + quoted)).toEqual({ html: 'NO<hr>QUOTED', fallbackUsed: 1 });
+    // When nothing fits, the preferred rendering, for the caller's own handling.
+    expect(fitBodyHtml('FULL-STYLE', ['LESS', 'NO'], assemble, 1 + quoted)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
+    // No fallbacks: unchanged behaviour. Sizes are bytes, not characters.
+    expect(fitBodyHtml('FULL-STYLE', undefined, assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
+    expect(fitBodyHtml('FULL-STYLE', [], assemble, 1)).toEqual({ html: 'FULL-STYLE<hr>QUOTED' });
+    expect(fitBodyHtml('ééé', ['éé', 'e'], assemble, 3 + quoted)).toEqual({ html: 'e<hr>QUOTED', fallbackUsed: 1 });
   });
 
   it('leaves text that looks like a cell slot or a styled cell exactly as written', () => {

@@ -26,6 +26,8 @@ import {
   ActionWarningSchema,
   outlookNestedListWarning,
   fontOmissionWarning,
+  fontFallbackHtml,
+  type ActionWarning,
   collectWarnings,
 } from './compose-helpers.js';
 
@@ -184,13 +186,19 @@ export const replyToEmailAction: EmailAction<
       listStyle: input.list_style,
       font: resolvedFont.font,
       maxBytes: BODY_SIZE_LIMIT,
+      fallbacks: true,
     });
     const bodyPlain = rendered.body;
     const bodyHtml = rendered.bodyHtml;
     // Outlook reorders content after a nested list inside an <li> (issue #227).
     const listWarning = outlookNestedListWarning(bodyHtml, input.format, input.list_style);
-    const bodyWarnings = collectWarnings(listWarning, fontOmissionWarning(rendered));
-    const warnings = bodyWarnings ? { warnings: bodyWarnings } : {};
+    // The provider adds the quoted thread and only then knows the final size:
+    // it gets the less-styled renderings to fall back on, and says if it used one.
+    const bodyHtmlFallbacks = fontFallbackHtml(rendered, bodyHtml);
+    const warningsFor = (result: { bodyHtmlFallbackUsed?: number }): { warnings?: ActionWarning[] } => {
+      const all = collectWarnings(listWarning, fontOmissionWarning(rendered, result.bodyHtmlFallbackUsed));
+      return all ? { warnings: all } : {};
+    };
 
     // Draft branch — create reply draft, bypass allowlist
     if (input.draft) {
@@ -208,6 +216,7 @@ export const replyToEmailAction: EmailAction<
         const draftResult = await ctx.provider.createReplyDraft(input.message_id, bodyPlain, {
           cc: parsed.cc,
           bodyHtml,
+          bodyHtmlFallbacks,
           replyAll: input.reply_all,
           attachments,
         });
@@ -220,7 +229,7 @@ export const replyToEmailAction: EmailAction<
           success: draftResult.success,
           draftId: draftResult.draftId,
           ...previewResult,
-          ...warnings,
+          ...warningsFor(draftResult),
           error: draftResult.error ? {
             code: draftResult.error.code,
             message: draftResult.error.message,
@@ -279,6 +288,7 @@ export const replyToEmailAction: EmailAction<
       const result = await ctx.provider.replyToMessage(input.message_id, bodyPlain, {
         cc: parsed.cc,
         bodyHtml,
+        bodyHtmlFallbacks,
         replyAll: input.reply_all,
         attachments,
       });
@@ -292,7 +302,7 @@ export const replyToEmailAction: EmailAction<
       return {
         success: result.success,
         messageId: result.messageId,
-        ...warnings,
+        ...warningsFor(result),
         error: result.error ? {
             code: result.error.code,
             message: result.error.message,

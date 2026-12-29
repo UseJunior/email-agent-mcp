@@ -242,28 +242,43 @@ export function collectWarnings(...candidates: Array<ActionWarning | undefined>)
 }
 
 /**
+ * The less-styled renderings to hand a provider that adds a quoted thread or
+ * forwarded message after rendering (`ReplyOptions.bodyHtmlFallbacks`), so the
+ * font is given up before any content is. None when `sentHtml` is not the
+ * rendering itself, which means it was already over the size limit and cut.
+ */
+export function fontFallbackHtml(rendered: RenderedBody, sentHtml: string | undefined): string[] | undefined {
+  if (!rendered.fallbacks || rendered.fallbacks.length === 0 || sentHtml !== rendered.bodyHtml) return undefined;
+  return rendered.fallbacks.map(fallback => fallback.bodyHtml);
+}
+
+/**
  * Warn when a markdown body went out with less font styling than was asked
  * for, because the full styling would have cost too many bytes. The body is
  * always stored or sent as written; only the styling is reduced.
  *
  * - `FONT_TABLE_CELLS_UNSTYLED`: the font is on the wrapper but not repeated
  *   on the table cells.
- * - `FONT_NOT_APPLIED`: the body is so close to the email size limit that no
- *   font was added at all.
+ * - `FONT_NOT_APPLIED`: the message is so close to the email size limit that
+ *   no font was added at all.
+ *
+ * `fallbackUsed` is the provider's `bodyHtmlFallbackUsed`: the index of the
+ * fallback it stored once the quoted content was added, if it used one.
  */
-export function fontOmissionWarning(rendered: RenderedBody): ActionWarning | undefined {
-  if (rendered.fontOmitted === true) {
+export function fontOmissionWarning(rendered: RenderedBody, fallbackUsed?: number): ActionWarning | undefined {
+  const used = fallbackUsed === undefined ? undefined : rendered.fallbacks?.[fallbackUsed]?.omits;
+  if (rendered.fontOmitted === true || used === 'font') {
     return {
       code: 'FONT_NOT_APPLIED',
-      message: 'No font was added: this body is within a few hundred bytes of the email size limit, and the font '
-        + 'would have pushed it over. The body is unchanged. Shorten it to have the font applied.',
+      message: 'No font was added: this message, with any quoted thread, is so close to the email size limit that '
+        + 'the font would have pushed it over. The content is unchanged. Shorten it to have the font applied.',
     };
   }
-  if (rendered.tableCellFontOmitted !== true) return undefined;
+  if (rendered.tableCellFontOmitted !== true && used !== 'table-cells') return undefined;
   return {
     code: 'FONT_TABLE_CELLS_UNSTYLED',
     message: 'The font was set on the body but not repeated on each table cell, because that would have added more '
-      + `than ${TABLE_CELL_FONT_BUDGET / 1024} KB or pushed the body over the email size limit. Most mail clients `
+      + `than ${TABLE_CELL_FONT_BUDGET / 1024} KB or pushed the message over the email size limit. Most mail clients `
       + 'still show the table in the body font; classic Outlook for Windows may show table text in its own '
       + 'default font. Split or shorten the table to keep the font on the cells.',
   };
