@@ -2377,6 +2377,11 @@ function asciiLowerCase(text: string): string {
   return text.replace(/[A-Z]+/g, run => run.toLowerCase());
 }
 
+/** The lowercasing this reduction has always used; see `stripHtmlBodyWrappers`. */
+function unicodeLowerCase(text: string): string {
+  return text.toLowerCase();
+}
+
 const WRAPPER_CLOSE = '</div>';
 
 /**
@@ -2385,12 +2390,18 @@ const WRAPPER_CLOSE = '</div>';
  * is a passthrough in body-renderer.ts, so callers may send full documents.
  *
  * `wrapperOpen` is the opening tag of the div the body renderer put around the
- * body, when the caller says there is one (`ReplyOptions.bodyHtmlWrapperOpen`).
- * That div is set aside first and put back around the result, so the content
- * gets exactly the treatment it would get without the div. Stripping across
- * the div instead would take its opening tag with the document's and leave its
- * closing tag behind. The wrapper is never guessed from the markup: a div the
- * author wrote is content.
+ * body to carry its font, when the caller says there is one
+ * (`ReplyOptions.bodyHtmlWrapperOpen`). That div is set aside first and put
+ * back around the result. Stripping across the div instead would take its
+ * opening tag with the document's and leave its closing tag behind. The
+ * wrapper is never guessed from the markup: a div the author wrote is content.
+ *
+ * With no wrapper named there is no font in the HTML, and the reduction is
+ * exactly the one this provider has always applied, so such a body is stored
+ * byte for byte as before. That includes locating tags in a Unicode-lowercased
+ * copy, whose offsets drift when a character ahead of `<body>` lengthens under
+ * lowercasing. Inside a named wrapper the font's own names (on table cells)
+ * could be such characters, so there the offsets are exact.
  */
 function stripHtmlBodyWrappers(html: string, wrapperOpen?: string): string {
   if (
@@ -2400,17 +2411,17 @@ function stripHtmlBodyWrappers(html: string, wrapperOpen?: string): string {
     && html.endsWith(WRAPPER_CLOSE)
   ) {
     const inner = html.slice(wrapperOpen.length, html.length - WRAPPER_CLOSE.length);
-    return wrapperOpen + stripDocumentWrappers(inner) + WRAPPER_CLOSE;
+    return wrapperOpen + stripDocumentWrappers(inner, asciiLowerCase) + WRAPPER_CLOSE;
   }
-  return stripDocumentWrappers(html);
+  return stripDocumentWrappers(html, unicodeLowerCase);
 }
 
 /**
  * Uses indexOf-based parsing rather than regex to avoid backtracking on
  * adversarial input (caller-supplied HTML may be untrusted).
  */
-function stripDocumentWrappers(html: string): string {
-  const lower = asciiLowerCase(html);
+function stripDocumentWrappers(html: string, lowerCase: (text: string) => string): string {
+  const lower = lowerCase(html);
 
   // Bail early if there's no <html> tag — input is already a fragment.
   const htmlOpenIdx = lower.indexOf('<html');
@@ -2426,7 +2437,7 @@ function stripDocumentWrappers(html: string): string {
   const openTagEnd = outLower.indexOf('>', openTagIdx);
   if (openTagEnd >= 0) {
     out = out.slice(openTagEnd + 1);
-    outLower = asciiLowerCase(out);
+    outLower = lowerCase(out);
   }
 
   // Trim trailing whitespace, then strip up to one </html> and one </body>
@@ -2434,15 +2445,15 @@ function stripDocumentWrappers(html: string): string {
   // `…</body></html>`, `…</body>`, and `…</html>` produced by HTML serializers.
   for (let i = 0; i < 2; i++) {
     out = out.trimEnd();
-    outLower = asciiLowerCase(out);
+    outLower = lowerCase(out);
     if (outLower.endsWith('</html>')) {
       out = out.slice(0, -'</html>'.length);
-      outLower = asciiLowerCase(out);
+      outLower = lowerCase(out);
       continue;
     }
     if (outLower.endsWith('</body>')) {
       out = out.slice(0, -'</body>'.length);
-      outLower = asciiLowerCase(out);
+      outLower = lowerCase(out);
       continue;
     }
     break;

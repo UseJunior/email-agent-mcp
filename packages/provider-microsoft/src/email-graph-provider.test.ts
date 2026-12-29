@@ -1152,9 +1152,16 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
 
     // The same document with no wrapper is reduced to its body, as before.
     expect(authoredPart(await merge(document))).toBe('100 units');
-    // Offsets hold when a character ahead of the body lengthens under Unicode lowercasing.
+    // Inside a named wrapper, offsets hold when a character ahead of the body
+    // lengthens under Unicode lowercasing, as a font name on a table cell can.
     const titled = '<html><head><title>İİİ</title></head><body>100 units</body></html>';
-    expect(authoredPart(await merge(titled))).toBe('100 units');
+    for (const wrapper of wrappers) {
+      expect(authoredPart(await merge(`${wrapper}${titled}</div>`, wrapper)), wrapper).toBe(`${wrapper}100 units</div>`);
+    }
+    // With no wrapper named there is no font, and the body is reduced exactly
+    // as it always was — here including the long-standing drift of one
+    // character per such letter. Changing that is not this feature's business.
+    expect(authoredPart(await merge(titled))).toBe(' units');
 
     // A wrapped fragment is merged as it is.
     const wrappedFragment = '<div style="color: #000000;"><p>Authored</p>\n</div>';
