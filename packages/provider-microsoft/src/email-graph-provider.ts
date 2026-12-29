@@ -2378,28 +2378,27 @@ function asciiLowerCase(text: string): string {
 }
 
 // The body renderer's own wrapper: one div carrying only a style attribute
-// (force-black color, font). Anchored and free of nested quantifiers.
+// (force-black color, font). Anchored, with no nested quantifier.
 const RENDERER_WRAPPER_OPEN = /^<div style="[^"<>]*">/;
 const RENDERER_WRAPPER_CLOSE = '</div>';
-const HTML_DOCUMENT_START = /^\s*(?:<!doctype[^>]*>\s*)?<html[\s>]/i;
 
 /**
  * Strip outer `<html>` / `<body>` wrappers from caller-supplied HTML so it can be
  * inserted as a fragment into Graph's auto-quoted reply document. `format: 'html'`
  * is a passthrough in body-renderer.ts, so callers may send full documents.
  *
- * The body renderer may have put that document inside a div of its own. The div
- * is then kept, around the document's body: stripping through the opening
- * `<body>` would take the div's opening tag with it and leave its closing tag
- * behind, after the document's own closing tags.
+ * The body renderer may have put the body inside a div of its own. That div is
+ * set aside first and put back around the result, so the content gets exactly
+ * the treatment it would get without the div. Stripping across the div instead
+ * would take its opening tag with the document's and leave its closing tag
+ * behind, and would make the same body merge differently with and without the
+ * wrapper's styling.
  */
 function stripHtmlBodyWrappers(html: string): string {
   const open = RENDERER_WRAPPER_OPEN.exec(html);
   if (open && html.endsWith(RENDERER_WRAPPER_CLOSE)) {
     const inner = html.slice(open[0].length, html.length - RENDERER_WRAPPER_CLOSE.length);
-    if (HTML_DOCUMENT_START.test(inner)) {
-      return open[0] + stripDocumentWrappers(inner) + RENDERER_WRAPPER_CLOSE;
-    }
+    return open[0] + stripDocumentWrappers(inner) + RENDERER_WRAPPER_CLOSE;
   }
   return stripDocumentWrappers(html);
 }

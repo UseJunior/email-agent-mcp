@@ -1148,9 +1148,30 @@ describe('provider-microsoft/Draft-Then-Send via createReplyAll', () => {
     const titled = '<html><head><title>İİİ</title></head><body>100 units</body></html>';
     expect((await merge(titled)).replace('100 units', '')).toBe(QUOTED_REPLY_BODY);
 
-    // A wrapped fragment, or a div that merely precedes a document, is not treated as the wrapper case.
+    // A wrapped fragment is merged as it is.
     const wrappedFragment = '<div style="color: #000000;"><p>Authored</p>\n</div>';
     expect((await merge(wrappedFragment)).replace(wrappedFragment, '')).toBe(QUOTED_REPLY_BODY);
+
+    // Whatever the content, the wrapper changes nothing but the wrapper: the
+    // three renderings the size fallback chooses between merge alike.
+    const bodies = [
+      document,
+      '<!--a-->\n<html><body>100 units</body></html>',
+      '<!DOCTYPE html>\n<!--a-->\n<html><body>100\n<table><tr><td>B</td></tr></table>\n</body></html>',
+      '<p>Intro</p>\n<html><body>100 units</body></html>',
+      '<p>No document here</p>\n',
+    ];
+    for (const body of bodies) {
+      const bare = await merge(body);
+      expect(bare.endsWith('</body></html>'), body).toBe(true);
+      const authored = bare.slice(bare.indexOf('<body') + QUOTED_REPLY_BODY.slice(QUOTED_REPLY_BODY.indexOf('<body')).indexOf('>') + 1,
+        bare.indexOf('<hr tabindex="-1"'));
+      expect(bare.replace(authored, ''), body).toBe(QUOTED_REPLY_BODY);
+      for (const wrapper of wrappers) {
+        const wrapped = await merge(`${wrapper}${body}</div>`);
+        expect(wrapped.replace(`${wrapper}${authored}</div>`, ''), `${wrapper} ${body}`).toBe(QUOTED_REPLY_BODY);
+      }
+    }
   });
 });
 
