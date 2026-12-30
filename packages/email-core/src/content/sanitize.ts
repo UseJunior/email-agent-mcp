@@ -175,10 +175,10 @@ const PARSE_OPTIONS = {
 };
 
 /**
- * Deepest element nesting converted to markdown. The markdown walker recurses
- * once per level, so nesting has to be bounded before it runs. Ordinary mail,
- * long quoted threads and table layouts included, stays far below this; a body
- * nested deeper is returned as plain text instead.
+ * Deepest element nesting converted with full markdown structure. The markdown
+ * walker recurses once per level, so nesting has to be bounded before it runs.
+ * Ordinary mail, long quoted threads and table layouts included, stays far
+ * below this; a body nested deeper is converted by `textOnlyMarkdownOf`.
  */
 export const MAX_HTML_NESTING_DEPTH = 500;
 
@@ -207,45 +207,96 @@ const LINE_TAGS = new Set([
   'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
 ]);
 
+const END_LINE = Symbol('end of a line-level element');
+const END_QUOTE = Symbol('end of a blockquote');
+
+/** A blank line, inside a quote or not. */
+function isBlankLine(line: string): boolean {
+  return line === '' || line === '>';
+}
+
 /**
- * The visible text of a parsed body, one line per block, with no markdown.
- * Used for a body nested too deeply to convert. Iterative, so any depth is safe.
- * Hidden elements are left out, as they are in the markdown conversion.
+ * Markdown for a body nested too deeply for the markdown walker: the visible
+ * text, one line per block, with quoted text marked. It is still markdown, so
+ * the rest of the read pipeline treats it like any other body: text is escaped
+ * with the walker's own rules, and every line inside a `<blockquote>` starts
+ * with a single `>` whatever its quote depth, which keeps quoted-history
+ * stripping working. Headings, lists, tables, links, images and preformatted
+ * whitespace are not kept.
+ *
+ * Iterative, so any depth is safe. An element hidden by style or attribute is
+ * left out whatever its tag (the walker checks block, table and image tags).
  */
-function plainTextOf(root: ParsedNode): string {
-  let out = '';
-  // `null` marks the end of a line-level element.
-  const stack: Array<ParsedNode | null> = [root];
+function textOnlyMarkdownOf(root: ParsedNode): string {
+  const [escapePattern, escapeReplacement] = nhm.options.globalEscape;
+  const [lineStartPattern, lineStartReplacement] = nhm.options.lineStartEscape;
+  const lines: string[] = [];
+  let line = '';
+  let quoteDepth = 0;
+  const endLine = (): void => {
+    const text = line.trim();
+    line = '';
+    const finished = quoteDepth > 0 ? (text ? `> ${text}` : '>') : text;
+    if (isBlankLine(finished)) {
+      // One blank line between blocks, none at the start; where a quote meets
+      // unquoted text the blank line is the unquoted kind.
+      if (lines.length === 0) return;
+      const last = lines.length - 1;
+      if (isBlankLine(lines[last]!)) {
+        if (finished === '') lines[last] = '';
+        return;
+      }
+    }
+    lines.push(finished);
+  };
+  /** End the current line, then leave a blank line before whatever follows. */
+  const endBlock = (): void => {
+    if (line.trim()) endLine();
+    endLine();
+  };
+
+  const stack: Array<ParsedNode | typeof END_LINE | typeof END_QUOTE> = [root];
   while (stack.length > 0) {
-    const node = stack.pop();
-    if (node === null || node === undefined) {
-      out += '\n';
+    const node = stack.pop()!;
+    if (node === END_LINE) {
+      endBlock();
+      continue;
+    }
+    if (node === END_QUOTE) {
+      endBlock();
+      quoteDepth--;
+      // The blank line after the quote belongs to the level outside it, so
+      // what follows is not read as part of the quote.
+      endLine();
       continue;
     }
     if (node.nodeType === NodeType.TEXT_NODE) {
-      out += node.text.replace(/\s+/g, ' ');
+      line += node.text
+        .replace(/\s+/g, ' ')
+        .replace(escapePattern, escapeReplacement)
+        .replace(lineStartPattern, lineStartReplacement);
       continue;
     }
     if (node.nodeType !== NodeType.ELEMENT_NODE) continue;
     const tag = (node as ParsedElement).rawTagName?.toLowerCase() ?? '';
     if (NO_TEXT_TAGS.has(tag) || isHidden(node)) continue;
     if (tag === 'br') {
-      out += '\n';
+      endLine();
       continue;
     }
-    const ownLine = LINE_TAGS.has(tag);
-    if (ownLine) {
-      out += '\n';
-      stack.push(null);
+    if (tag === 'blockquote') {
+      endBlock();
+      quoteDepth++;
+      stack.push(END_QUOTE);
+    } else if (LINE_TAGS.has(tag)) {
+      endBlock();
+      stack.push(END_LINE);
     }
     for (let k = node.childNodes.length - 1; k >= 0; k--) stack.push(node.childNodes[k]!);
   }
-  return out
-    .split('\n')
-    .map(line => line.trim())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  if (line.trim()) endLine();
+  while (lines.length > 0 && isBlankLine(lines[lines.length - 1]!)) lines.pop();
+  return lines.join('\n');
 }
 
 /**
@@ -253,18 +304,20 @@ function plainTextOf(root: ParsedNode): string {
  * Strips tracking pixels, data URI images, CSS, scripts, and hidden elements.
  * Preserves tables, lists, links, and non-tracking images.
  *
- * A body nested more than MAX_HTML_NESTING_DEPTH levels deep is returned as
- * plain text: its visible text, one line per block, without markdown structure.
+ * A body nested more than MAX_HTML_NESTING_DEPTH levels deep keeps its visible
+ * text and quote markers only (see `textOnlyMarkdownOf`).
  */
 export function htmlToMarkdown(html: string): string {
   const root = parse(html, PARSE_OPTIONS);
-  if (nestingExceeds(root, MAX_HTML_NESTING_DEPTH)) return plainTextOf(root);
+  if (nestingExceeds(root, MAX_HTML_NESTING_DEPTH)) return textOnlyMarkdownOf(root);
   try {
     return getMarkdownForHtmlNodes(nhm, root);
   } catch (err) {
-    // The walker is recursive. If it still runs out of stack (a caller that is
-    // itself deep in the stack), return the text instead of failing the read.
-    if (err instanceof RangeError) return plainTextOf(root);
+    // The walker is recursive, and V8 reports an exhausted stack as a
+    // RangeError. That can still happen under the limit when the caller is
+    // itself deep in the stack; return the text instead of failing the read.
+    // Any other error is not ours to hide.
+    if (err instanceof RangeError) return textOnlyMarkdownOf(root);
     throw err;
   }
 }

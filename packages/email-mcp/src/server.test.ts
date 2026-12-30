@@ -1044,7 +1044,7 @@ describe('mcp-transport/Lazy Provider State', () => {
     ]);
   });
 
-  it('read_email returns a deeply nested body quickly and the server keeps serving', async () => {
+  it('read_email action returns a deeply nested body quickly and later calls still succeed', async () => {
     const repeats = 5000;
     const message = (id: string, bodyHtml: string) => ({
       id,
@@ -1055,7 +1055,7 @@ describe('mcp-transport/Lazy Provider State', () => {
       bodyHtml,
     });
     const bodies: Record<string, string> = {
-      'deep-closed': `${'<div><blockquote>'.repeat(repeats)}Quarterly numbers attached.${'</blockquote></div>'.repeat(repeats)}`,
+      'deep-closed': `${'<div><ul><li>'.repeat(repeats)}Quarterly numbers attached.${'</li></ul></div>'.repeat(repeats)}`,
       'deep-unclosed': `${'<div><span><b>'.repeat(repeats)}Quarterly numbers attached.`,
       ordinary: '<p>See <b>attached</b></p>',
     };
@@ -1084,7 +1084,7 @@ describe('mcp-transport/Lazy Provider State', () => {
     const closed = await readEmail.run({}, { id: 'deep-closed' }) as { body: string };
     const unclosed = await readEmail.run({}, { id: 'deep-unclosed' }) as { body: string };
     const elapsedMs = performance.now() - started;
-    // The next call is answered as usual: the deep bodies did not take the server down.
+    // The next call through the same action registry is answered as usual.
     const ordinary = await readEmail.run({}, { id: 'ordinary' }) as { body: string };
 
     expect(closed.body).toBe('Quarterly numbers attached.');
