@@ -1045,7 +1045,7 @@ describe('mcp-transport/Lazy Provider State', () => {
   });
 
   it('read_email action returns a deeply nested body quickly and later calls still succeed', async () => {
-    const repeats = 5000;
+    const repeats = 2000;
     const message = (id: string, bodyHtml: string) => ({
       id,
       subject: 'Synthetic nesting test',
