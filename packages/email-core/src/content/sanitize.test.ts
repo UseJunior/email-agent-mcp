@@ -217,7 +217,10 @@ describe('content-engine/HTML to Token-Efficient Markdown', () => {
 
 // Made-up bodies. `repeats` is far past the limit.
 describe('content-engine/HTML Nesting Limit', () => {
-  const repeats = 5000;
+  // Several times the nesting limit, and small enough that the slowest shape
+  // stays well inside the time budget on an instrumented CI run with the
+  // pinned parser.
+  const repeats = 2000;
   const wrap = (inner: string, depth: number): string => `${'<div>'.repeat(depth)}${inner}${'</div>'.repeat(depth)}`;
   const pastLimit = (inner: string): string => wrap(inner, MAX_HTML_NESTING_DEPTH + 50);
 

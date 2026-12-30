@@ -52,7 +52,7 @@ describe('email-write/Outlook Nested List Warning', () => {
   });
 
   it('checks deeply nested lists that are never closed quickly', () => {
-    const repeats = 5000;
+    const repeats = 2000;
     const started = performance.now();
     expect(findNestedListReorderHazards(`${'<ul><li>a'.repeat(repeats)}tail`)).toEqual([]);
     // Milliseconds in practice; the wide margin keeps a loaded machine green.

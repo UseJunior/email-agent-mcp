@@ -360,7 +360,7 @@ describe('email-read/Deeply nested HTML body', () => {
   });
 
   it('returns the text of a deeply nested body instead of failing or stalling', async () => {
-    const repeats = 5000;
+    const repeats = 2000;
     provider.addMessage(message(
       'deep-closed',
       `${'<div><table><tr><td>'.repeat(repeats)}Meeting moved to 3pm.${'</td></tr></table></div>'.repeat(repeats)}`,

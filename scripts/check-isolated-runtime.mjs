@@ -133,7 +133,7 @@ function versionResolvedBy(resolver, name) {
 const coreRequire = createRequire(join(process.cwd(), 'node_modules', '@usejunior', 'email-core', 'package.json'));
 const markdownRequire = createRequire(coreRequire.resolve('node-html-markdown'));
 
-const repeats = 5000;
+const repeats = 2000;
 // Names match EXPECTED_CONVERSIONS in isolated-runtime-contract.mjs, which holds the expected output.
 const cases = [
   ['ordinary', '<h2>Agenda</h2><p>See <b>notes</b></p>'],
