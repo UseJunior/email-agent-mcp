@@ -8,7 +8,7 @@
 
 - [x] 2.1 Parse in `htmlToMarkdown()` with `email-core`'s own parser and hand the tree to the markdown walker
 - [x] 2.2 Measure nesting before the walker runs; past the limit, return text with quote markers
-- [x] 2.3 Return the same output if the walker throws a `RangeError` under the limit (in practice an exhausted stack); let other errors propagate
+- [x] 2.3 Return the same output if the walker throws a `RangeError` within the limit (in practice an exhausted stack); let other errors propagate
 
 ## 3. Tests
 

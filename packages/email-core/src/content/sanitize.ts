@@ -331,7 +331,7 @@ export function htmlToMarkdown(html: string): string {
     return getMarkdownForHtmlNodes(nhm, root);
   } catch (err) {
     // The walker is recursive, and V8 reports an exhausted stack as a
-    // RangeError; under the limit that can still happen when the caller is
+    // RangeError; within the limit that can still happen when the caller is
     // itself deep in the stack. Every RangeError the walker throws is handled
     // this way, whatever its cause: the text is returned instead of failing
     // the read. Errors of any other type propagate, as do errors from parse().
