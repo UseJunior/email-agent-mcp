@@ -175,20 +175,24 @@ const PARSE_OPTIONS = {
 };
 
 /**
- * Deepest element nesting converted with full markdown structure. The markdown
- * walker recurses once per level, so nesting has to be bounded before it runs.
- * Ordinary mail, long quoted threads and table layouts included, stays far
- * below this; a body nested deeper is converted by `textOnlyMarkdownOf`.
+ * Deepest element nesting converted with full markdown structure: an element
+ * directly in the body is at level 1, its child elements at level 2, and so
+ * on. The markdown walker recurses once per level, so nesting has to be
+ * bounded before it runs. Ordinary mail, long quoted threads and table layouts
+ * included, stays far below this; a body with an element nested deeper is
+ * converted by `textOnlyMarkdownOf`.
  */
 export const MAX_HTML_NESTING_DEPTH = 500;
 
-/** True when any node sits more than `limit` levels below `root`. Iterative. */
+/** True when any element sits more than `limit` levels below `root`. Iterative. */
 function nestingExceeds(root: ParsedNode, limit: number): boolean {
   const nodes: ParsedNode[] = [root];
   const depths: number[] = [0];
   while (nodes.length > 0) {
     const node = nodes.pop()!;
     const depth = depths.pop()!;
+    // Only elements nest; text and other leaves do not add a level.
+    if (node.nodeType !== NodeType.ELEMENT_NODE) continue;
     if (depth > limit) return true;
     for (const child of node.childNodes) {
       nodes.push(child);
@@ -218,11 +222,15 @@ function isBlankLine(line: string): boolean {
 /**
  * Markdown for a body nested too deeply for the markdown walker: the visible
  * text, one line per block, with quoted text marked. It is still markdown, so
- * the rest of the read pipeline treats it like any other body: text is escaped
- * with the walker's own rules, and every line inside a `<blockquote>` starts
- * with a single `>` whatever its quote depth, which keeps quoted-history
- * stripping working. Headings, lists, tables, links, images and preformatted
- * whitespace are not kept.
+ * the rest of the read pipeline treats it like any other body: each text node
+ * is escaped with the walker's own rules, and every line inside a
+ * `<blockquote>` starts with a single `>` whatever its quote depth, which
+ * keeps quoted-history stripping working. Headings, lists, tables, links,
+ * images and preformatted whitespace are not kept.
+ *
+ * Like the walker, this escapes one text node at a time, so markdown syntax
+ * split across inline elements (`<span>#</span><span> x</span>`) is not
+ * escaped in either path.
  *
  * Iterative, so any depth is safe. An element hidden by style or attribute is
  * left out whatever its tag (the walker checks block, table and image tags).
@@ -304,8 +312,8 @@ function textOnlyMarkdownOf(root: ParsedNode): string {
  * Strips tracking pixels, data URI images, CSS, scripts, and hidden elements.
  * Preserves tables, lists, links, and non-tracking images.
  *
- * A body nested more than MAX_HTML_NESTING_DEPTH levels deep keeps its visible
- * text and quote markers only (see `textOnlyMarkdownOf`).
+ * A body with elements nested more than MAX_HTML_NESTING_DEPTH levels deep
+ * keeps its visible text and quote markers only (see `textOnlyMarkdownOf`).
  */
 export function htmlToMarkdown(html: string): string {
   const root = parse(html, PARSE_OPTIONS);
@@ -314,9 +322,10 @@ export function htmlToMarkdown(html: string): string {
     return getMarkdownForHtmlNodes(nhm, root);
   } catch (err) {
     // The walker is recursive, and V8 reports an exhausted stack as a
-    // RangeError. That can still happen under the limit when the caller is
-    // itself deep in the stack; return the text instead of failing the read.
-    // Any other error is not ours to hide.
+    // RangeError; under the limit that can still happen when the caller is
+    // itself deep in the stack. Every RangeError the walker throws is handled
+    // this way, whatever its cause: the text is returned instead of failing
+    // the read. Errors of any other type propagate, as do errors from parse().
     if (err instanceof RangeError) return textOnlyMarkdownOf(root);
     throw err;
   }

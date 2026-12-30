@@ -84,11 +84,9 @@ async function main() {
         + `node-html-markdown resolves ${report.markdownParserVersion}`,
     );
     const converterError = converterContractError(report);
-    if (converterError) {
-      console.error(`[smoke] FAIL (HTML conversion): ${converterError}`);
-      process.exit(1);
+    if (!converterError) {
+      console.error(`[smoke] PASS (HTML conversion): ${report.conversions.length} conversions as expected`);
     }
-    console.error(`[smoke] PASS (HTML conversion): ${report.conversions.length} conversions as expected`);
 
     // Clean up tarballs
     for (const pkg of PACKAGES) {
@@ -100,6 +98,9 @@ async function main() {
         }
       }
     }
+
+    // Reported after the cleanup above, and thrown so the temp directory is removed too.
+    if (converterError) throw new Error(`FAIL (HTML conversion): ${converterError}`);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
     console.error('[smoke] Cleaned up temp directory');
@@ -133,12 +134,13 @@ const coreRequire = createRequire(join(process.cwd(), 'node_modules', '@usejunio
 const markdownRequire = createRequire(coreRequire.resolve('node-html-markdown'));
 
 const repeats = 5000;
+// Names match EXPECTED_CONVERSIONS in isolated-runtime-contract.mjs, which holds the expected output.
 const cases = [
-  ['ordinary', '<h2>Agenda</h2><p>See <b>notes</b></p>', '## Agenda\n\nSee **notes**'],
-  ['deeply nested, closed', '<div><table><tr><td>'.repeat(repeats) + 'deep text' + '</td></tr></table></div>'.repeat(repeats), 'deep text'],
-  ['deeply nested, never closed', '<div><span><b>'.repeat(repeats) + 'deep text', 'deep text'],
+  ['ordinary', '<h2>Agenda</h2><p>See <b>notes</b></p>'],
+  ['deeply nested, closed', '<div><table><tr><td>'.repeat(repeats) + 'deep text' + '</td></tr></table></div>'.repeat(repeats)],
+  ['deeply nested, never closed', '<div><span><b>'.repeat(repeats) + 'deep text'],
 ];
-const conversions = cases.map(([name, html, expected]) => {
+const conversions = cases.map(([name, html]) => {
   const started = performance.now();
   let output;
   try {
@@ -146,7 +148,7 @@ const conversions = cases.map(([name, html, expected]) => {
   } catch (err) {
     output = 'threw ' + (err instanceof Error ? err.name : String(err));
   }
-  return { name, expected, output, elapsedMs: Math.round(performance.now() - started) };
+  return { name, output, elapsedMs: Math.round(performance.now() - started) };
 });
 
 console.log(JSON.stringify({

@@ -10,7 +10,8 @@ Separately, the markdown conversion walks the parsed tree recursively, so how de
 
 - `@usejunior/email-core` depends on `node-html-parser ^9.0.25`. A root override keeps a single parser version in this repository.
 - `htmlToMarkdown()` parses with `email-core`'s own parser and passes the tree to `node-html-markdown`'s walker, so an installed copy parses mail with the upgraded parser too. The walker is an internal module of `node-html-markdown`, so that dependency is pinned to exactly `2.0.0`.
-- Element nesting is measured before the walker runs. A body nested more than 500 levels deep is converted to markdown that keeps its visible text, one line per block, and marks quoted text with `>`; headings, lists, tables, links and images are not kept. `bodyFormat` stays `markdown`, and quoted-history and signature stripping apply as they do to any other body.
+- Element nesting is measured before the walker runs. A body with an element nested more than 500 levels deep (an element directly in the body is level 1) is converted to markdown that keeps its visible text, one line per block, and marks quoted text with `>`; headings, lists, tables, links and images are not kept. `bodyFormat` stays `markdown`, and quoted-history and signature stripping apply as they do to any other body. The existing conversion requirement is modified to name this exception.
+- If the walker throws a `RangeError` for a body under the limit (in practice an exhausted call stack), the same output is returned. Other errors propagate.
 - The packed-install smoke check (`npm run check:isolated-runtime`) also reports which parser each package resolves and converts a few made-up bodies in the installed layout.
 
 ## Impact
@@ -19,5 +20,5 @@ Separately, the markdown conversion walks the parsed tree recursively, so how de
 - Affected code: `packages/email-core/src/content/sanitize.ts`, `packages/email-core/package.json`, root `package.json` (`overrides`), `scripts/check-isolated-runtime.mjs`, `scripts/isolated-runtime-contract.mjs`
 - User-visible behavior:
   - Ordinary mail converts as before. Loosely written markup is read the way the HTML standard reads it (omitted table, heading and definition-list end tags, comments, ampersands in attribute values), which changes the output for such bodies.
-  - A body nested more than 500 levels deep comes back as text with quote markers instead of an error.
+  - A body with an element nested more than 500 levels deep comes back as text with quote markers instead of an error.
 - An installed copy still has `node-html-parser` 6 on disk under `node-html-markdown`, which loads it for its node-type constants. It no longer parses mail. `npm audit` in an installed copy keeps listing it until `node-html-markdown` publishes a release on a newer parser.

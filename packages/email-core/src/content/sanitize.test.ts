@@ -245,18 +245,23 @@ describe('content-engine/HTML Nesting Limit', () => {
   });
 
   it('Scenario: Nesting at the limit keeps markdown structure', () => {
-    // root > wrappers > table > tr > th > text: the cell text is the deepest node.
+    // wrappers > table > tr > th: the cells are the deepest elements.
     const inner = '<h2>Agenda</h2><p>See <b>notes</b></p><table><tr><th>Item</th><th>Owner</th></tr><tr><td>Budget</td><td>Dana</td></tr></table>';
-    const atLimit = htmlToMarkdown(wrap(inner, MAX_HTML_NESTING_DEPTH - 4));
+    const atLimit = htmlToMarkdown(wrap(inner, MAX_HTML_NESTING_DEPTH - 3));
     expect(atLimit).toContain('## Agenda');
     expect(atLimit).toContain('See **notes**');
     expect(atLimit).toMatch(/\|\s*Item\s*\|\s*Owner\s*\|/);
     expect(atLimit).toMatch(/\|\s*Budget\s*\|\s*Dana\s*\|/);
 
-    // One level deeper: the same text without the structure.
-    expect(htmlToMarkdown(wrap(inner, MAX_HTML_NESTING_DEPTH - 3))).toBe(
+    // One element level deeper: the same text without the structure.
+    expect(htmlToMarkdown(wrap(inner, MAX_HTML_NESTING_DEPTH - 2))).toBe(
       ['Agenda', '', 'See notes', '', 'Item', '', 'Owner', '', 'Budget', '', 'Dana'].join('\n'),
     );
+
+    // The limit counts elements: a heading that is itself the 500th level
+    // converts, one that is the 501st does not.
+    expect(htmlToMarkdown(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH - 1))).toBe('## Agenda');
+    expect(htmlToMarkdown(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH))).toBe('Agenda');
   });
 
   it('Scenario: Quoted text stays marked in a deeply nested body', () => {
@@ -303,6 +308,7 @@ describe('content-engine/HTML Nesting Limit', () => {
     ].join('\n'));
   });
 
+  // Whole-text-node examples; see textOnlyMarkdownOf for syntax split across inline elements.
   it('escapes literal markdown characters the same way at any depth', () => {
     const paragraphs = [
       'Literal \\[1\\] with *stars*, _underscores_, `ticks` and [brackets]',
@@ -319,6 +325,9 @@ describe('content-engine/HTML Nesting Limit', () => {
       expect(transformEmailContent(undefined, pastLimit(inner)), text).toBe(transformEmailContent(undefined, wrap(inner, 5)));
     }
     expect(transformEmailContent(undefined, pastLimit('<p>see nipsco[.]com and note [1]</p>'))).toBe('see nipsco[.]com and note [1]');
+    // Same result in both paths for syntax split across inline elements, too.
+    const split = '<p><span>#</span><span> Heading</span></p>';
+    expect(htmlToMarkdown(pastLimit(split))).toBe(htmlToMarkdown(wrap(split, 5)));
   });
 
   it('puts a blank line between a quote and the unquoted text around it', () => {
