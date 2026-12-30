@@ -51,6 +51,14 @@ describe('email-write/Outlook Nested List Warning', () => {
     expect(findNestedListReorderHazards(deepLead)).toEqual([]);
   });
 
+  it('checks deeply nested lists that are never closed quickly', () => {
+    const repeats = 5000;
+    const started = performance.now();
+    expect(findNestedListReorderHazards(`${'<ul><li>a'.repeat(repeats)}tail`)).toEqual([]);
+    // Milliseconds in practice; the wide margin keeps a loaded machine green.
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+
   it('ignores text that is never displayed (peer-review finding)', () => {
     for (const tail of ['<script>hidden()</script>', '<style>.x { color:red }</style>', '<div><style>.x{}</style></div>']) {
       expect(findNestedListReorderHazards(`<ul><li>lead<ul><li>child</li></ul>${tail}</li></ul>`)).toEqual([]);

@@ -3,12 +3,12 @@
 // installs in a temp directory, and verifies the canonical tool identities.
 
 import { execSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { EMAIL_ACTIONS } from '../packages/email-core/dist/index.js';
-import { toolContractError } from './isolated-runtime-contract.mjs';
+import { converterContractError, toolContractError } from './isolated-runtime-contract.mjs';
 
 // Registry actions plus the two transport-level diagnostic tools. A build is
 // already required before packing; consume that same canonical registry.
@@ -74,6 +74,20 @@ async function main() {
       );
     }
 
+    // The repository's root override gives it a single node-html-parser. An
+    // installed copy has no override, so check there which parser email-core
+    // resolves and that HTML conversion works with that layout.
+    console.error('[smoke] Checking HTML conversion in the installed layout...');
+    const report = runConverterCheck(tmpDir);
+    console.error(
+      `[smoke] node-html-parser: email-core resolves ${report.parserVersion}, `
+        + `node-html-markdown resolves ${report.markdownParserVersion}`,
+    );
+    const converterError = converterContractError(report);
+    if (!converterError) {
+      console.error(`[smoke] PASS (HTML conversion): ${report.conversions.length} conversions as expected`);
+    }
+
     // Clean up tarballs
     for (const pkg of PACKAGES) {
       const pkgDir = join(repoRoot, 'packages', pkg);
@@ -84,10 +98,75 @@ async function main() {
         }
       }
     }
+
+    // Reported after the cleanup above, and thrown so the temp directory is removed too.
+    if (converterError) throw new Error(`FAIL (HTML conversion): ${converterError}`);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
     console.error('[smoke] Cleaned up temp directory');
   }
+}
+
+// Runs inside the installed project so that bare specifiers resolve the way
+// they do for someone who installed the published packages. Made-up HTML only.
+const CONVERTER_CHECK_SOURCE = String.raw`
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { htmlToMarkdown } from '@usejunior/email-core';
+
+function versionResolvedBy(resolver, name) {
+  let dir = dirname(resolver.resolve(name));
+  for (;;) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      if (pkg.name === name) return pkg.version;
+    } catch {
+      // No package.json at this level; keep walking up.
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return 'unknown';
+    dir = parent;
+  }
+}
+
+const coreRequire = createRequire(join(process.cwd(), 'node_modules', '@usejunior', 'email-core', 'package.json'));
+const markdownRequire = createRequire(coreRequire.resolve('node-html-markdown'));
+
+const repeats = 5000;
+// Names match EXPECTED_CONVERSIONS in isolated-runtime-contract.mjs, which holds the expected output.
+const cases = [
+  ['ordinary', '<h2>Agenda</h2><p>See <b>notes</b></p>'],
+  ['deeply nested, closed', '<div><table><tr><td>'.repeat(repeats) + 'deep text' + '</td></tr></table></div>'.repeat(repeats)],
+  ['deeply nested, never closed', '<div><span><b>'.repeat(repeats) + 'deep text'],
+];
+const conversions = cases.map(([name, html]) => {
+  const started = performance.now();
+  let output;
+  try {
+    output = htmlToMarkdown(html);
+  } catch (err) {
+    output = 'threw ' + (err instanceof Error ? err.name : String(err));
+  }
+  return { name, output, elapsedMs: Math.round(performance.now() - started) };
+});
+
+console.log(JSON.stringify({
+  parserVersion: versionResolvedBy(coreRequire, 'node-html-parser'),
+  markdownParserVersion: versionResolvedBy(markdownRequire, 'node-html-parser'),
+  conversions,
+}));
+`;
+
+function runConverterCheck(installDir) {
+  const scriptPath = join(installDir, 'converter-check.mjs');
+  writeFileSync(scriptPath, CONVERTER_CHECK_SOURCE);
+  const stdout = execFileSync(process.execPath, [scriptPath], {
+    cwd: installDir,
+    encoding: 'utf-8',
+    timeout: 60000,
+  });
+  return JSON.parse(stdout);
 }
 
 function testMcpServer(installDir, serverBin) {

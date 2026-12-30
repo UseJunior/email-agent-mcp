@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { htmlToMarkdown, normalizeEncoding, generateAttachmentSummary, unescapeMarkdownPunctuation, transformEmailContent } from './sanitize.js';
+import { htmlToMarkdown, normalizeEncoding, generateAttachmentSummary, unescapeMarkdownPunctuation, transformEmailContent, MAX_HTML_NESTING_DEPTH } from './sanitize.js';
 
 describe('content-engine/HTML to Token-Efficient Markdown', () => {
   it('Scenario: HTML with tracking pixel', () => {
@@ -212,6 +212,186 @@ describe('content-engine/HTML to Token-Efficient Markdown', () => {
 
     expect(result).toContain('>');
     expect(result).toContain('Quoted text here');
+  });
+});
+
+// Made-up bodies. `repeats` is far past the limit.
+describe('content-engine/HTML Nesting Limit', () => {
+  const repeats = 5000;
+  const wrap = (inner: string, depth: number): string => `${'<div>'.repeat(depth)}${inner}${'</div>'.repeat(depth)}`;
+  const pastLimit = (inner: string): string => wrap(inner, MAX_HTML_NESTING_DEPTH + 50);
+
+  const deepBodies: Array<[shape: string, html: string, expected: string]> = [
+    ['closed divs', `${'<div>'.repeat(repeats)}deep text${'</div>'.repeat(repeats)}`, 'deep text'],
+    ['closed tables', `${'<table><tr><td>'.repeat(repeats)}deep text${'</td></tr></table>'.repeat(repeats)}`, 'deep text'],
+    ['closed lists', `${'<ul><li>'.repeat(repeats)}deep text${'</li></ul>'.repeat(repeats)}`, 'deep text'],
+    ['closed quotes', `${'<blockquote>'.repeat(repeats)}deep text${'</blockquote>'.repeat(repeats)}`, '> deep text'],
+    ['closed inline tags', `${'<b><i><span>'.repeat(repeats)}deep text${'</span></i></b>'.repeat(repeats)}`, 'deep text'],
+    ['unclosed divs', `${'<div>'.repeat(repeats)}deep text`, 'deep text'],
+    ['unclosed mixed tags', `${'<div><span><b>'.repeat(repeats)}deep text`, 'deep text'],
+    ['unclosed tables', `<p>deep text</p>${'<table><tr><td>'.repeat(repeats)}`, 'deep text'],
+  ];
+
+  it('Scenario: Deeply nested HTML body', () => {
+    for (const [shape, html, expected] of deepBodies) {
+      const started = performance.now();
+      const result = htmlToMarkdown(html);
+      const elapsedMs = performance.now() - started;
+
+      expect(result, shape).toBe(expected);
+      // Milliseconds in practice; the wide margin keeps a loaded machine green.
+      expect(elapsedMs, shape).toBeLessThan(5000);
+    }
+  });
+
+  it('Scenario: Nesting at the limit keeps markdown structure', () => {
+    // wrappers > table > tr > th: the cells are the deepest elements.
+    const inner = '<h2>Agenda</h2><p>See <b>notes</b></p><table><tr><th>Item</th><th>Owner</th></tr><tr><td>Budget</td><td>Dana</td></tr></table>';
+    const atLimit = htmlToMarkdown(wrap(inner, MAX_HTML_NESTING_DEPTH - 3));
+    expect(atLimit).toContain('## Agenda');
+    expect(atLimit).toContain('See **notes**');
+    expect(atLimit).toMatch(/\|\s*Item\s*\|\s*Owner\s*\|/);
+    expect(atLimit).toMatch(/\|\s*Budget\s*\|\s*Dana\s*\|/);
+
+    // One element level deeper: the same text without the structure.
+    expect(htmlToMarkdown(wrap(inner, MAX_HTML_NESTING_DEPTH - 2))).toBe(
+      ['Agenda', '', 'See notes', '', 'Item', '', 'Owner', '', 'Budget', '', 'Dana'].join('\n'),
+    );
+
+    // The limit counts elements: a heading that is itself the 500th level
+    // converts, one that is the 501st does not.
+    expect(htmlToMarkdown(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH - 1))).toBe('## Agenda');
+    expect(htmlToMarkdown(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH))).toBe('Agenda');
+
+    // Levels count from the outermost element as received, so in a full
+    // document <html> and <body> are levels 1 and 2.
+    const page = (content: string): string =>
+      `<!DOCTYPE html><html><head><title>Subject</title><style>p { margin: 0 }</style></head><body>${content}</body></html>`;
+    expect(htmlToMarkdown(page(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH - 3)))).toBe('## Agenda');
+    expect(htmlToMarkdown(page(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH - 2)))).toBe('Agenda');
+  });
+
+  it('Scenario: Quoted text stays marked in a deeply nested body', () => {
+    const inner = '<p>Latest reply</p><blockquote><p>Earlier message</p><p>Second paragraph</p><blockquote>Oldest message</blockquote></blockquote><p>After the quote</p>';
+    expect(htmlToMarkdown(pastLimit(inner))).toBe([
+      'Latest reply',
+      '',
+      '> Earlier message',
+      '>',
+      '> Second paragraph',
+      '>',
+      '> Oldest message',
+      '',
+      'After the quote',
+    ].join('\n'));
+  });
+
+  it('Scenario: Hidden content left out of a deeply nested body', () => {
+    const inner = [
+      '<h1>Title</h1>',
+      '<p>First &amp; second   line</p>',
+      '<div style="display:none">hidden preheader</div>',
+      '<p hidden>hidden paragraph</p>',
+      '<script>var notText = 1;</script><style>.x { color: red }</style>',
+      '<ul><li>one</li><li>two</li></ul>',
+      '<p>before<br>after</p>',
+      '<p>See <a href="https://example.com/doc">the <b>doc</b></a> today</p>',
+      '<img src="https://example.com/chart.png" alt="chart">',
+    ].join('');
+
+    expect(htmlToMarkdown(pastLimit(inner))).toBe([
+      'Title',
+      '',
+      'First & second line',
+      '',
+      'one',
+      '',
+      'two',
+      '',
+      'before',
+      'after',
+      '',
+      'See the doc today',
+    ].join('\n'));
+  });
+
+  // Whole-text-node examples; see textOnlyMarkdownOf for syntax split across inline elements.
+  it('escapes literal markdown characters the same way at any depth', () => {
+    const paragraphs = [
+      'Literal \\[1\\] with *stars*, _underscores_, `ticks` and [brackets]',
+      '# not a heading',
+      '- not a bullet',
+      '+ not a bullet either',
+      '3. not a list',
+      '&gt; not a quote',
+      'see nipsco[.]com and note [1]',
+    ];
+    for (const text of paragraphs) {
+      const inner = `<p>${text}</p>`;
+      expect(htmlToMarkdown(pastLimit(inner)), text).toBe(htmlToMarkdown(wrap(inner, 5)));
+      expect(transformEmailContent(undefined, pastLimit(inner)), text).toBe(transformEmailContent(undefined, wrap(inner, 5)));
+    }
+    expect(transformEmailContent(undefined, pastLimit('<p>see nipsco[.]com and note [1]</p>'))).toBe('see nipsco[.]com and note [1]');
+    // Same result in both paths for syntax split across inline elements, too.
+    const split = '<p><span>#</span><span> Heading</span></p>';
+    expect(htmlToMarkdown(pastLimit(split))).toBe(htmlToMarkdown(wrap(split, 5)));
+  });
+
+  it('puts a blank line between a quote and the unquoted text around it', () => {
+    expect(htmlToMarkdown(pastLimit('before<blockquote>quoted</blockquote>after'))).toBe('before\n\n> quoted\n\nafter');
+  });
+
+  it('keeps ordinary deep mail as full markdown (long quoted thread, nested layout tables)', () => {
+    const thread = `${'<div class="gmail_quote"><blockquote><div dir="ltr">'.repeat(60)}earliest message${'</div></blockquote></div>'.repeat(60)}`;
+    expect(htmlToMarkdown(thread)).toBe(`${'>'.repeat(60)} earliest message`);
+
+    const layout = `${'<table><tbody><tr><td>'.repeat(25)}<img src="https://example.com/offer.png" alt="Offer">${'</td></tr></tbody></table>'.repeat(25)}`;
+    expect(htmlToMarkdown(layout)).toContain('![Offer](https://example.com/offer.png)');
+  });
+
+  it('appends the attachment summary to a deeply nested body too', () => {
+    const result = transformEmailContent(undefined, pastLimit('<p>deep text</p>'), [
+      { id: 'a1', filename: 'notes.pdf', mimeType: 'application/pdf', size: 2048, isInline: false },
+    ]);
+    expect(result).toBe('deep text\n\nAttachments: notes.pdf (2KB)');
+  });
+});
+
+// Output pinned on markup where the parser's reading of omitted end tags,
+// comments and attribute character references decides the result.
+describe('content-engine/HTML to Token-Efficient Markdown — loosely written markup', () => {
+  it('reads table rows and cells whose end tags are left out', () => {
+    expect(htmlToMarkdown('<table><tr><td>Name<td>Role<tr><td>Dana<td>Counsel</table><p>After the table</p>')).toBe(
+      ['| Name | Role    |', '| ---- | ------- |', '| Dana | Counsel |', '', 'After the table'].join('\n'),
+    );
+  });
+
+  it('keeps the rows of a table whose caption, colgroup and thead end tags are left out', () => {
+    // The rows and cells are right; the unclosed caption still runs into the first header cell.
+    const html = '<table><caption>Q1 totals<colgroup><col><col><thead><tr><th>Region<th>Total<tbody><tr><td>North<td>12<tr><td>South<td>9</table>';
+    expect(htmlToMarkdown(html)).toBe(
+      ['| Q1 totals|  Region | Total |', '| ------------------ | ----- |', '| North              | 12    |', '| South              | 9     |'].join('\n'),
+    );
+  });
+
+  it('starts a new heading when a heading of another level opens', () => {
+    expect(htmlToMarkdown('<h1>Title<h2>Subtitle<p>Body text')).toBe('# Title\n\n## SubtitleBody text');
+  });
+
+  it('separates definition terms that follow an unclosed paragraph', () => {
+    expect(htmlToMarkdown('<dl><dt><p>Term<dd>Definition</dl>')).toBe('Term\n\nDefinition');
+  });
+
+  it('ends comments where the HTML standard does', () => {
+    expect(htmlToMarkdown('<p>Before<!-- a comment -->After</p><p>Second<!--> kept --> tail</p><!-- never closed <p>dropped</p>')).toBe(
+      'BeforeAfterSecond kept --> tail',
+    );
+  });
+
+  it('leaves an ampersand in an image URL alone when it is not a character reference', () => {
+    expect(htmlToMarkdown('<img src="https://example.com/logo?ref=&copy=nav" alt="Logo">')).toBe(
+      '![Logo](https://example.com/logo?ref=&copy=nav)',
+    );
   });
 });
 

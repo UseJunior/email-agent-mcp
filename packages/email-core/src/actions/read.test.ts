@@ -349,6 +349,65 @@ const FULL_TRANSFORM_ATTACHMENTS = [
   { id: 'att1', filename: 'contract.pdf', mimeType: 'application/pdf', size: 245000, isInline: false },
 ];
 
+describe('email-read/Deeply nested HTML body', () => {
+  const message = (id: string, bodyHtml: string) => ({
+    id,
+    subject: 'Deeply nested',
+    from: { email: 'sender@example.com' },
+    to: [{ email: 'recipient@example.com' }],
+    receivedAt: '2026-01-05T10:00:00Z',
+    bodyHtml,
+  });
+
+  it('returns the text of a deeply nested body instead of failing or stalling', async () => {
+    const repeats = 5000;
+    provider.addMessage(message(
+      'deep-closed',
+      `${'<div><table><tr><td>'.repeat(repeats)}Meeting moved to 3pm.${'</td></tr></table></div>'.repeat(repeats)}`,
+    ));
+    provider.addMessage(message('deep-unclosed', `${'<div><span><b>'.repeat(repeats)}Meeting moved to 4pm.`));
+
+    const started = performance.now();
+    const closed = await readEmailAction.run(ctx, { id: 'deep-closed' });
+    const unclosed = await readEmailAction.run(ctx, { id: 'deep-unclosed' });
+    const elapsedMs = performance.now() - started;
+
+    expect(closed.body).toBe('Meeting moved to 3pm.');
+    expect(closed.bodyFormat).toBe('markdown');
+    expect(unclosed.body).toBe('Meeting moved to 4pm.');
+    expect(elapsedMs).toBeLessThan(5000);
+  });
+
+  it('still strips quoted history and signatures from a deeply nested body', async () => {
+    const depth = 600;
+    const reply = '<p>Latest update: the filing is done.</p>';
+    const signature = '<p>Sent from my iPhone</p>';
+    const quoted = '<div>On Mon, Jan 5, 2026 at 9:14 AM Dana Example &lt;dana@example.com&gt; wrote:</div>'
+      + '<blockquote><p>Earlier update: still waiting on the clerk.</p><blockquote><p>Oldest message.</p></blockquote></blockquote>';
+    provider.addMessage(message('deep-thread', `${'<div>'.repeat(depth)}${reply}${quoted}${'</div>'.repeat(depth)}`));
+    provider.addMessage(message('deep-signed', `${'<div>'.repeat(depth)}${reply}${signature}${'</div>'.repeat(depth)}`));
+
+    const kept = await readEmailAction.run(ctx, { id: 'deep-thread', strip_signatures: false });
+    expect(kept.body).toBe([
+      'Latest update: the filing is done.',
+      '',
+      'On Mon, Jan 5, 2026 at 9:14 AM Dana Example <dana@example.com> wrote:',
+      '',
+      '> Earlier update: still waiting on the clerk.',
+      '>',
+      '> Oldest message.',
+    ].join('\n'));
+
+    const stripped = await readEmailAction.run(ctx, { id: 'deep-thread', strip_signatures: false, strip_quoted_history: true });
+    expect(stripped.body).toBe(`Latest update: the filing is done.\n\n${QUOTE_MARKER}`);
+
+    const signed = await readEmailAction.run(ctx, { id: 'deep-signed', strip_signatures: false });
+    expect(signed.body).toBe('Latest update: the filing is done.\n\nSent from my iPhone');
+    const unsigned = await readEmailAction.run(ctx, { id: 'deep-signed', strip_signatures: true });
+    expect(unsigned.body).toBe('Latest update: the filing is done.');
+  });
+});
+
 describe('email-read/Raw HTML Body Output', () => {
   it('Scenario: Omitting format returns markdown exactly as before', async () => {
     provider.addMessage({ id: 'msg-styled', bodyHtml: STYLED_BODY_HTML });

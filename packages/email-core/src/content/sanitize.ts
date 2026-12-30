@@ -1,5 +1,12 @@
 // Content engine — HTML to token-efficient markdown transformation
 import { NodeHtmlMarkdown, PostProcessResult } from 'node-html-markdown';
+// The tree walker behind NodeHtmlMarkdown.translate(). Imported directly so the
+// HTML is parsed here, by this package's own node-html-parser, and not by the
+// older parser release that node-html-markdown declares for itself. This is an
+// internal path of node-html-markdown, which is why its version is pinned.
+import { getMarkdownForHtmlNodes } from 'node-html-markdown/dist/visitor.js';
+import { parse, NodeType } from 'node-html-parser';
+import type { HTMLElement as ParsedElement, Node as ParsedNode } from 'node-html-parser';
 import type { EmailAttachment } from '../types.js';
 
 // --- Helpers for image filtering and markdown escaping ---
@@ -156,13 +163,181 @@ if (linkTranslator) {
   }
 }
 
+// --- Parsing and nesting limit ---
+
+// The options NodeHtmlMarkdown.translate() gives the parser, so the tree handed
+// to the walker is the one translate() would have built.
+const PARSE_OPTIONS = {
+  lowerCaseTagName: true,
+  comment: false,
+  fixNestedATags: true,
+  blockTextElements: { script: false, noscript: false, style: false },
+};
+
+/**
+ * Deepest element nesting converted with full markdown structure. Levels are
+ * counted from the outermost element of the HTML as received: that element is
+ * level 1, its child elements level 2, and so on, so in a full document
+ * `<html>` is level 1 and `<body>` level 2. The markdown walker recurses once
+ * per level, so nesting has to be bounded before it runs. Ordinary mail, long
+ * quoted threads and table layouts included, stays far below this; HTML with
+ * an element nested deeper is converted by `textOnlyMarkdownOf`.
+ */
+export const MAX_HTML_NESTING_DEPTH = 500;
+
+/** True when any element sits more than `limit` levels below `root`. Iterative. */
+function nestingExceeds(root: ParsedNode, limit: number): boolean {
+  const nodes: ParsedNode[] = [root];
+  const depths: number[] = [0];
+  while (nodes.length > 0) {
+    const node = nodes.pop()!;
+    const depth = depths.pop()!;
+    // Only elements nest; text and other leaves do not add a level.
+    if (node.nodeType !== NodeType.ELEMENT_NODE) continue;
+    if (depth > limit) return true;
+    for (const child of node.childNodes) {
+      nodes.push(child);
+      depths.push(depth + 1);
+    }
+  }
+  return false;
+}
+
+/** Elements whose text is never shown. */
+const NO_TEXT_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'title']);
+/** Elements that start and end a line of text. */
+const LINE_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'center', 'dd', 'div', 'dl', 'dt', 'figure', 'footer', 'form',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section',
+  'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
+]);
+
+const END_LINE = Symbol('end of a line-level element');
+const END_QUOTE = Symbol('end of a blockquote');
+
+/** A blank line, inside a quote or not. */
+function isBlankLine(line: string): boolean {
+  return line === '' || line === '>';
+}
+
+/**
+ * Markdown for a body nested too deeply for the markdown walker: the visible
+ * text, one line per block, with quoted text marked. It is still markdown, so
+ * the rest of the read pipeline treats it like any other body: each text node
+ * goes through the walker's own escaping and text replacements (which drop a
+ * doctype), and every line inside a `<blockquote>` starts with a single `>`
+ * whatever its quote depth, which keeps quoted-history stripping working.
+ * Headings, lists, tables, links, images and preformatted whitespace are not
+ * kept.
+ *
+ * Like the walker, this escapes one text node at a time, so markdown syntax
+ * split across inline elements (`<span>#</span><span> x</span>`) is not
+ * escaped in either path.
+ *
+ * Iterative, so any depth is safe. An element hidden by style or attribute is
+ * left out whatever its tag (the walker checks block, table and image tags).
+ */
+function textOnlyMarkdownOf(root: ParsedNode): string {
+  const [escapePattern, escapeReplacement] = nhm.options.globalEscape;
+  const [lineStartPattern, lineStartReplacement] = nhm.options.lineStartEscape;
+  const textReplacements = nhm.options.textReplace ?? [];
+  /** What the walker's own text handling does to one text node. */
+  const processText = (raw: string): string => {
+    let text = raw
+      .replace(/\s+/g, ' ')
+      .replace(escapePattern, escapeReplacement)
+      .replace(lineStartPattern, lineStartReplacement);
+    for (const [pattern, replacement] of textReplacements) text = text.replace(pattern, replacement);
+    return text;
+  };
+  const lines: string[] = [];
+  let line = '';
+  let quoteDepth = 0;
+  const endLine = (): void => {
+    const text = line.trim();
+    line = '';
+    const finished = quoteDepth > 0 ? (text ? `> ${text}` : '>') : text;
+    if (isBlankLine(finished)) {
+      // One blank line between blocks, none at the start; where a quote meets
+      // unquoted text the blank line is the unquoted kind.
+      if (lines.length === 0) return;
+      const last = lines.length - 1;
+      if (isBlankLine(lines[last]!)) {
+        if (finished === '') lines[last] = '';
+        return;
+      }
+    }
+    lines.push(finished);
+  };
+  /** End the current line, then leave a blank line before whatever follows. */
+  const endBlock = (): void => {
+    if (line.trim()) endLine();
+    endLine();
+  };
+
+  const stack: Array<ParsedNode | typeof END_LINE | typeof END_QUOTE> = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node === END_LINE) {
+      endBlock();
+      continue;
+    }
+    if (node === END_QUOTE) {
+      endBlock();
+      quoteDepth--;
+      // The blank line after the quote belongs to the level outside it, so
+      // what follows is not read as part of the quote.
+      endLine();
+      continue;
+    }
+    if (node.nodeType === NodeType.TEXT_NODE) {
+      line += processText(node.text);
+      continue;
+    }
+    if (node.nodeType !== NodeType.ELEMENT_NODE) continue;
+    const tag = (node as ParsedElement).rawTagName?.toLowerCase() ?? '';
+    if (NO_TEXT_TAGS.has(tag) || isHidden(node)) continue;
+    if (tag === 'br') {
+      endLine();
+      continue;
+    }
+    if (tag === 'blockquote') {
+      endBlock();
+      quoteDepth++;
+      stack.push(END_QUOTE);
+    } else if (LINE_TAGS.has(tag)) {
+      endBlock();
+      stack.push(END_LINE);
+    }
+    for (let k = node.childNodes.length - 1; k >= 0; k--) stack.push(node.childNodes[k]!);
+  }
+  if (line.trim()) endLine();
+  while (lines.length > 0 && isBlankLine(lines[lines.length - 1]!)) lines.pop();
+  return lines.join('\n');
+}
+
 /**
  * Convert HTML email body to token-efficient markdown.
  * Strips tracking pixels, data URI images, CSS, scripts, and hidden elements.
  * Preserves tables, lists, links, and non-tracking images.
+ *
+ * HTML with an element nested more than MAX_HTML_NESTING_DEPTH levels deep
+ * keeps its visible text and quote markers only (see `textOnlyMarkdownOf`).
  */
 export function htmlToMarkdown(html: string): string {
-  return nhm.translate(html);
+  const root = parse(html, PARSE_OPTIONS);
+  if (nestingExceeds(root, MAX_HTML_NESTING_DEPTH)) return textOnlyMarkdownOf(root);
+  try {
+    return getMarkdownForHtmlNodes(nhm, root);
+  } catch (err) {
+    // The walker is recursive, and V8 reports an exhausted stack as a
+    // RangeError; within the limit that can still happen when the caller is
+    // itself deep in the stack. Every RangeError the walker throws is handled
+    // this way, whatever its cause: the text is returned instead of failing
+    // the read. Errors of any other type propagate, as do errors from parse().
+    if (err instanceof RangeError) return textOnlyMarkdownOf(root);
+    throw err;
+  }
 }
 
 // node-html-markdown escapes literal `[`, `]`, `(`, `)` in prose even when they
