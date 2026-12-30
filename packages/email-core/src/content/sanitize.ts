@@ -175,12 +175,13 @@ const PARSE_OPTIONS = {
 };
 
 /**
- * Deepest element nesting converted with full markdown structure: an element
- * directly in the body is at level 1, its child elements at level 2, and so
- * on. The markdown walker recurses once per level, so nesting has to be
- * bounded before it runs. Ordinary mail, long quoted threads and table layouts
- * included, stays far below this; a body with an element nested deeper is
- * converted by `textOnlyMarkdownOf`.
+ * Deepest element nesting converted with full markdown structure. Levels are
+ * counted from the outermost element of the HTML as received: that element is
+ * level 1, its child elements level 2, and so on, so in a full document
+ * `<html>` is level 1 and `<body>` level 2. The markdown walker recurses once
+ * per level, so nesting has to be bounded before it runs. Ordinary mail, long
+ * quoted threads and table layouts included, stays far below this; HTML with
+ * an element nested deeper is converted by `textOnlyMarkdownOf`.
  */
 export const MAX_HTML_NESTING_DEPTH = 500;
 
@@ -223,10 +224,11 @@ function isBlankLine(line: string): boolean {
  * Markdown for a body nested too deeply for the markdown walker: the visible
  * text, one line per block, with quoted text marked. It is still markdown, so
  * the rest of the read pipeline treats it like any other body: each text node
- * is escaped with the walker's own rules, and every line inside a
- * `<blockquote>` starts with a single `>` whatever its quote depth, which
- * keeps quoted-history stripping working. Headings, lists, tables, links,
- * images and preformatted whitespace are not kept.
+ * goes through the walker's own escaping and text replacements (which drop a
+ * doctype), and every line inside a `<blockquote>` starts with a single `>`
+ * whatever its quote depth, which keeps quoted-history stripping working.
+ * Headings, lists, tables, links, images and preformatted whitespace are not
+ * kept.
  *
  * Like the walker, this escapes one text node at a time, so markdown syntax
  * split across inline elements (`<span>#</span><span> x</span>`) is not
@@ -238,6 +240,16 @@ function isBlankLine(line: string): boolean {
 function textOnlyMarkdownOf(root: ParsedNode): string {
   const [escapePattern, escapeReplacement] = nhm.options.globalEscape;
   const [lineStartPattern, lineStartReplacement] = nhm.options.lineStartEscape;
+  const textReplacements = nhm.options.textReplace ?? [];
+  /** What the walker's own text handling does to one text node. */
+  const processText = (raw: string): string => {
+    let text = raw
+      .replace(/\s+/g, ' ')
+      .replace(escapePattern, escapeReplacement)
+      .replace(lineStartPattern, lineStartReplacement);
+    for (const [pattern, replacement] of textReplacements) text = text.replace(pattern, replacement);
+    return text;
+  };
   const lines: string[] = [];
   let line = '';
   let quoteDepth = 0;
@@ -279,10 +291,7 @@ function textOnlyMarkdownOf(root: ParsedNode): string {
       continue;
     }
     if (node.nodeType === NodeType.TEXT_NODE) {
-      line += node.text
-        .replace(/\s+/g, ' ')
-        .replace(escapePattern, escapeReplacement)
-        .replace(lineStartPattern, lineStartReplacement);
+      line += processText(node.text);
       continue;
     }
     if (node.nodeType !== NodeType.ELEMENT_NODE) continue;
@@ -312,7 +321,7 @@ function textOnlyMarkdownOf(root: ParsedNode): string {
  * Strips tracking pixels, data URI images, CSS, scripts, and hidden elements.
  * Preserves tables, lists, links, and non-tracking images.
  *
- * A body with elements nested more than MAX_HTML_NESTING_DEPTH levels deep
+ * HTML with an element nested more than MAX_HTML_NESTING_DEPTH levels deep
  * keeps its visible text and quote markers only (see `textOnlyMarkdownOf`).
  */
 export function htmlToMarkdown(html: string): string {

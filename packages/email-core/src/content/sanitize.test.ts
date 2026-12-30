@@ -262,6 +262,13 @@ describe('content-engine/HTML Nesting Limit', () => {
     // converts, one that is the 501st does not.
     expect(htmlToMarkdown(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH - 1))).toBe('## Agenda');
     expect(htmlToMarkdown(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH))).toBe('Agenda');
+
+    // Levels count from the outermost element as received, so in a full
+    // document <html> and <body> are levels 1 and 2.
+    const page = (content: string): string =>
+      `<!DOCTYPE html><html><head><title>Subject</title><style>p { margin: 0 }</style></head><body>${content}</body></html>`;
+    expect(htmlToMarkdown(page(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH - 3)))).toBe('## Agenda');
+    expect(htmlToMarkdown(page(wrap('<h2>Agenda</h2>', MAX_HTML_NESTING_DEPTH - 2)))).toBe('Agenda');
   });
 
   it('Scenario: Quoted text stays marked in a deeply nested body', () => {
