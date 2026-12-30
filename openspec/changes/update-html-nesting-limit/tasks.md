@@ -1,6 +1,6 @@
 ## 1. Dependencies
 
-- [x] 1.1 Move `@usejunior/email-core` to `node-html-parser ^9.0.25` and pin `node-html-markdown` to `2.0.0`
+- [x] 1.1 Move `@usejunior/email-core` to `node-html-parser` 9.0.22, pinned exactly, and pin `node-html-markdown` to `2.0.0`
 - [x] 1.2 Add the root override so the repository lockfile holds one parser version
 - [x] 1.3 Confirm `npm audit --omit=dev` no longer lists the HTML parser chain
 

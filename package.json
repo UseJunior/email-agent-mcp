@@ -54,7 +54,7 @@
   "license": "Apache-2.0",
   "overrides": {
     "node-html-markdown": {
-      "node-html-parser": "^9.0.25"
+      "node-html-parser": "9.0.22"
     }
   }
 }

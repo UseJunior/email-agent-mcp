@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { converterContractError, EXPECTED_CONVERSIONS, toolContractError } from './isolated-runtime-contract.mjs';
+import { readFileSync } from 'node:fs';
+import { converterContractError, EXPECTED_CONVERSIONS, HTML_PARSER_VERSION, toolContractError } from './isolated-runtime-contract.mjs';
 
 test('runtime contract accepts exact identities regardless of order', () => {
   assert.equal(toolContractError([{ name: 'b' }, { name: 'a' }], ['a', 'b']), null);
@@ -23,22 +24,24 @@ const conversions = (change = {}) => Object.entries(EXPECTED_CONVERSIONS).map(([
   name, output, elapsedMs: 3, ...(change[name] ?? {}),
 }));
 const converterReport = (overrides = {}) => ({
-  parserVersion: '9.0.25',
+  parserVersion: HTML_PARSER_VERSION,
   markdownParserVersion: '6.1.13',
   conversions: conversions(),
   ...overrides,
 });
-test('converter contract accepts the minimum parser and newer releases', () => {
-  for (const parserVersion of ['9.0.25', '9.0.26', '9.1.0', '10.0.0']) {
-    assert.equal(converterContractError(converterReport({ parserVersion })), null);
-  }
-  // node-html-markdown may move to a newer parser; only the shape is checked.
-  assert.equal(converterContractError(converterReport({ markdownParserVersion: '9.0.25' })), null);
+test('converter contract names the parser release email-core pins', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../packages/email-core/package.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.dependencies['node-html-parser'], HTML_PARSER_VERSION);
 });
-test('converter contract rejects older, pre-release and malformed parser versions', () => {
-  const bad = ['6.1.13', '9.0.24', '8.9.99', '9.0.25-rc.1', '9.0.26-beta', '9.0.25oops', '9.0.25.1', '10.nonsense', '10', '09.0.25', '', 'unknown', undefined, null, 9];
+test('converter contract accepts the pinned parser', () => {
+  assert.equal(converterContractError(converterReport()), null);
+  // node-html-markdown may resolve another parser release; only the shape is checked.
+  assert.equal(converterContractError(converterReport({ markdownParserVersion: HTML_PARSER_VERSION })), null);
+});
+test('converter contract rejects any other parser version', () => {
+  const bad = ['6.1.13', '9.0.21', '9.0.23', '9.0.25', '10.0.0', `${HTML_PARSER_VERSION}-rc.1`, `${HTML_PARSER_VERSION}oops`, `${HTML_PARSER_VERSION}.1`, `${HTML_PARSER_VERSION}\n`, `^${HTML_PARSER_VERSION}`, '10.nonsense', '', 'unknown', undefined, null, 9];
   for (const parserVersion of bad) {
-    assert.match(converterContractError(converterReport({ parserVersion })), /expected release 9\.0\.25 or newer/, String(parserVersion));
+    assert.match(converterContractError(converterReport({ parserVersion })), /expected exactly/, String(parserVersion));
   }
   for (const markdownParserVersion of ['unknown', '6.1', '6.1.13-x', undefined]) {
     assert.match(converterContractError(converterReport({ markdownParserVersion })), /expected a release version/);
@@ -60,7 +63,7 @@ test('converter contract rejects missing, extra and repeated conversions', () =>
   }
 });
 test('converter contract rejects malformed reports', () => {
-  const malformed = [undefined, null, 'text', {}, { parserVersion: '9.0.25' }];
+  const malformed = [undefined, null, 'text', {}, { parserVersion: HTML_PARSER_VERSION }];
   for (const report of malformed) {
     assert.match(converterContractError(report), /Malformed/);
   }

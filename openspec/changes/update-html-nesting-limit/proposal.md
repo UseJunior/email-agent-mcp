@@ -8,7 +8,7 @@ Separately, the markdown conversion walks the parsed tree recursively, so how de
 
 ## What Changes
 
-- `@usejunior/email-core` depends on `node-html-parser ^9.0.25`. A root override keeps a single parser version in this repository.
+- `@usejunior/email-core` depends on `node-html-parser` 9.0.22, pinned exactly: the release that updates the flagged packages had been public for two weeks when this change was made. A root override keeps a single parser version in this repository.
 - `htmlToMarkdown()` parses with `email-core`'s own parser and passes the tree to `node-html-markdown`'s walker, so an installed copy parses mail with the upgraded parser too. The walker is an internal module of `node-html-markdown`, so that dependency is pinned to exactly `2.0.0`.
 - Element nesting is measured before the walker runs. HTML with an element nested more than 500 levels deep (the outermost element as received is level 1, so `<html>` and `<body>` count in a full document) is converted to markdown that keeps its visible text, one line per block, and marks quoted text with `>`; headings, lists, tables, links and images are not kept. `bodyFormat` stays `markdown`, and quoted-history and signature stripping apply as they do to any other body. The existing conversion requirement is modified to name this exception.
 - If the walker throws a `RangeError` for a body within the limit, level 500 included (in practice an exhausted call stack), the same output is returned. Other errors propagate.
