@@ -20,7 +20,7 @@ Agent Email is an open-source TypeScript MCP server that lets Claude Code, Curso
 ## Quick Start
 
 ```bash
-npx -y email-agent-mcp
+npx -y email-agent-mcp@0.6.1
 ```
 
 The interactive setup wizard walks you through OAuth configuration and mailbox selection.
@@ -56,7 +56,7 @@ Add to `~/.claude/settings.json` or your project `.claude/settings.json`:
     "email-agent-mcp": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "email-agent-mcp"]
+      "args": ["-y", "email-agent-mcp@0.6.1"]
     }
   }
 }
@@ -70,7 +70,7 @@ Add to `~/.claude/settings.json` or your project `.claude/settings.json`:
   "mcpServers": {
     "email-agent-mcp": {
       "command": "npx",
-      "args": ["-y", "email-agent-mcp"]
+      "args": ["-y", "email-agent-mcp@0.6.1"]
     }
   }
 }
@@ -309,7 +309,7 @@ Set the default once in the MCP server's environment:
   "mcpServers": {
     "email-agent-mcp": {
       "command": "npx",
-      "args": ["-y", "@usejunior/email-agent-mcp"],
+      "args": ["-y", "email-agent-mcp@0.6.1"],
       "env": {
         "AGENT_EMAIL_DEFAULT_FONT_FAMILY": "Georgia, Times New Roman, serif",
         "AGENT_EMAIL_DEFAULT_FONT_SIZE": "11pt"
@@ -517,7 +517,7 @@ directories (`:` on macOS/Linux, `;` on Windows; a leading `~` is expanded) that
   "mcpServers": {
     "email-agent-mcp": {
       "command": "npx",
-      "args": ["-y", "@usejunior/email-agent-mcp"],
+      "args": ["-y", "email-agent-mcp@0.6.1"],
       "env": { "AGENT_EMAIL_ALLOWED_DIRS": "~/Downloads:/Volumes/Shared/Contracts" }
     }
   }
