@@ -40,7 +40,7 @@ Agrega lo siguiente a `~/.claude/settings.json` o al archivo `.claude/settings.j
     "email-agent-mcp": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "email-agent-mcp"]
+      "args": ["-y", "email-agent-mcp@0.6.1"]
     }
   }
 }
@@ -60,7 +60,7 @@ gemini extensions install https://github.com/UseJunior/email-agent-mcp
   "mcpServers": {
     "email-agent-mcp": {
       "command": "npx",
-      "args": ["-y", "email-agent-mcp"]
+      "args": ["-y", "email-agent-mcp@0.6.1"]
     }
   }
 }
@@ -69,7 +69,7 @@ gemini extensions install https://github.com/UseJunior/email-agent-mcp
 ## Uso con CLI
 
 ```bash
-npx -y email-agent-mcp
+npx -y email-agent-mcp@0.6.1
 ```
 
 El asistente de configuracion interactivo te guiara a traves de la configuracion de OAuth y la seleccion de buzon.

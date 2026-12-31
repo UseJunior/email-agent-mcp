@@ -40,7 +40,7 @@ Agent Email 将这些复杂性封装为带有安全防护的确定性 MCP 工具
     "email-agent-mcp": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "email-agent-mcp"]
+      "args": ["-y", "email-agent-mcp@0.6.1"]
     }
   }
 }
@@ -60,7 +60,7 @@ gemini extensions install https://github.com/UseJunior/email-agent-mcp
   "mcpServers": {
     "email-agent-mcp": {
       "command": "npx",
-      "args": ["-y", "email-agent-mcp"]
+      "args": ["-y", "email-agent-mcp@0.6.1"]
     }
   }
 }
@@ -69,7 +69,7 @@ gemini extensions install https://github.com/UseJunior/email-agent-mcp
 ## 通过命令行使用
 
 ```bash
-npx -y email-agent-mcp
+npx -y email-agent-mcp@0.6.1
 ```
 
 交互式配置向导将引导您完成 OAuth 配置和邮箱选择。
